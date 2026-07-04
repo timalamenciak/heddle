@@ -1,6 +1,7 @@
 """Tests for quality score computation."""
 
 import pytest
+from django.utils import timezone
 
 from core.models import Person
 from metadata.checks import check_person_missing_orcid, check_person_no_consent
@@ -8,10 +9,24 @@ from metadata.models import IssueStatus, MetadataIssue
 from metadata.services import compute_person_quality
 
 
+def _mark_checked(person: Person) -> None:
+    Person.objects.filter(pk=person.pk).update(metadata_last_checked_at=timezone.now())
+    person.refresh_from_db()
+
+
 @pytest.mark.django_db
 class TestComputePersonQuality:
-    def test_perfect_score_with_no_issues(self):
+    def test_unchecked_record_runs_checks_instead_of_assuming_perfect(self):
         person = Person.objects.create(given_name="A", family_name="B")
+        score, breakdown = compute_person_quality(person)
+        assert score < 100
+        assert breakdown
+        person.refresh_from_db()
+        assert person.metadata_last_checked_at is not None
+
+    def test_checked_record_with_no_issues_can_score_100(self):
+        person = Person.objects.create(given_name="A", family_name="B")
+        _mark_checked(person)
         score, breakdown = compute_person_quality(person)
         assert score == 100
         assert breakdown == []
@@ -19,6 +34,7 @@ class TestComputePersonQuality:
     def test_score_decreases_per_open_issue(self):
         person = Person.objects.create(given_name="A", family_name="B")
         check_person_missing_orcid(person)  # −15
+        _mark_checked(person)
         score, breakdown = compute_person_quality(person)
         assert score == 85
         assert len(breakdown) == 1
@@ -29,6 +45,7 @@ class TestComputePersonQuality:
         person = Person.objects.create(given_name="A", family_name="B")
         check_person_missing_orcid(person)  # −15
         check_person_no_consent(person)  # −5
+        _mark_checked(person)
         score, breakdown = compute_person_quality(person)
         assert score == 80
         assert len(breakdown) == 2
@@ -36,6 +53,7 @@ class TestComputePersonQuality:
     def test_score_updates_after_resolve(self):
         person = Person.objects.create(given_name="A", family_name="B")
         check_person_missing_orcid(person)
+        _mark_checked(person)
         score_before, _ = compute_person_quality(person)
         assert score_before == 85
 
@@ -44,6 +62,7 @@ class TestComputePersonQuality:
         person.save()
         check_person_missing_orcid(person)  # now closes the issue
 
+        _mark_checked(person)
         score_after, _ = compute_person_quality(person)
         assert score_after == 100
 
@@ -56,6 +75,7 @@ class TestComputePersonQuality:
         issue.status = IssueStatus.IGNORED
         issue.save()
 
+        _mark_checked(person)
         score, breakdown = compute_person_quality(person)
         assert score == 100
         assert breakdown == []
@@ -73,12 +93,14 @@ class TestComputePersonQuality:
                 person=person,
                 detail="test",
             )
+        _mark_checked(person)
         score, _ = compute_person_quality(person)
         assert score >= 0
 
     def test_breakdown_includes_detail_and_issue_pk(self):
         person = Person.objects.create(given_name="A", family_name="B")
         check_person_missing_orcid(person)
+        _mark_checked(person)
         _, breakdown = compute_person_quality(person)
         assert len(breakdown) == 1
         item = breakdown[0]

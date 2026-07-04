@@ -11,7 +11,7 @@ from accounts.mixins import RoleRequiredMixin
 from accounts.models import Role
 from audit.services import record_audit
 from config.security import safe_redirect_target
-from core.models import Organization, Person
+from core.models import Affiliation, Organization, Person
 
 from .models import (
     IssueStatus,
@@ -204,7 +204,69 @@ def _accept_suggestion(suggestion: MetadataSuggestion, user) -> None:
     """Write the suggested value to the target field and record a MetadataVerification."""
     source_label = suggestion.source or "enrichment"
 
-    if suggestion.person and suggestion.field_name in _SAFE_PERSON_FIELDS:
+    if suggestion.person and suggestion.field_name == "primary_organization":
+        data = suggestion.suggested_data or {}
+        organization_name = str(data.get("organization_name") or suggestion.suggested_value).strip()
+        if not organization_name or len(organization_name) > 255:
+            raise ValidationError("Suggested organization name is invalid.")
+        ror_id = str(data.get("ror_id") or "").strip()[:50]
+        country = str(data.get("organization_country") or "").strip().upper()[:2]
+        org = Organization.objects.filter(ror_id=ror_id).first() if ror_id else None
+        if org is None:
+            normalized_name = " ".join(organization_name.lower().split())
+            org = Organization.objects.filter(name_normalized=normalized_name).first()
+        if org is None:
+            org = Organization(
+                name=organization_name,
+                country=country,
+                ror_id=ror_id,
+                source="accepted_orcid_employment",
+            )
+            org.full_clean()
+            org.save()
+        else:
+            changed = []
+            if country and not org.country:
+                org.country = country
+                changed.append("country")
+            if ror_id and not org.ror_id:
+                org.ror_id = ror_id
+                changed.append("ror_id")
+            if changed:
+                org.full_clean()
+                org.save(update_fields=[*changed, "name_normalized", "updated_at"])
+
+        role = str(data.get("role_title") or "").strip()[:150]
+        affiliation, _ = Affiliation.objects.get_or_create(
+            person=suggestion.person,
+            organization=org,
+            defaults={
+                "is_primary": True,
+                "role": role,
+                "source": "accepted_orcid_employment",
+            },
+        )
+        Affiliation.objects.filter(person=suggestion.person, is_primary=True).exclude(
+            pk=affiliation.pk
+        ).update(is_primary=False)
+        changed_affiliation = []
+        if not affiliation.is_primary:
+            affiliation.is_primary = True
+            changed_affiliation.append("is_primary")
+        if role and not affiliation.role:
+            affiliation.role = role
+            changed_affiliation.append("role")
+        if changed_affiliation:
+            affiliation.save(update_fields=[*changed_affiliation, "updated_at"])
+        MetadataVerification.objects.create(
+            person=suggestion.person,
+            verified_by=user,
+            verified_at=timezone.now(),
+            notes=f"Accepted ORCID employment at {org.name}.",
+        )
+        suggestion.person.metadata_last_checked_at = None
+        suggestion.person.save(update_fields=["metadata_last_checked_at", "updated_at"])
+    elif suggestion.person and suggestion.field_name in _SAFE_PERSON_FIELDS:
         setattr(suggestion.person, suggestion.field_name, suggestion.suggested_value)
         suggestion.person.full_clean()
         suggestion.person.save()

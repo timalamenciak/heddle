@@ -32,6 +32,36 @@ urlpatterns = [
         name="person_import_publications",
     ),
     path(
+        "people/<uuid:pk>/infer-discipline/",
+        views.DisciplineInferenceView.as_view(),
+        name="person_infer_discipline",
+    ),
+    path(
+        "people/<uuid:pk>/discipline/manual/",
+        views.ManualDisciplineView.as_view(),
+        name="person_discipline_manual",
+    ),
+    path(
+        "people/<uuid:pk>/discipline/clear/",
+        views.DisciplineClearView.as_view(),
+        name="person_discipline_clear",
+    ),
+    path(
+        "discipline-candidates/<uuid:pk>/accept/",
+        views.DisciplineCandidateAcceptView.as_view(),
+        name="discipline_candidate_accept",
+    ),
+    path(
+        "discipline-candidates/<uuid:pk>/reject/",
+        views.DisciplineCandidateRejectView.as_view(),
+        name="discipline_candidate_reject",
+    ),
+    path(
+        "core-area-candidates/<uuid:pk>/accept/",
+        views.CoreAreaAcceptView.as_view(),
+        name="core_area_candidate_accept",
+    ),
+    path(
         "publications/<uuid:pk>/",
         views.PublicationDetailView.as_view(),
         name="publication_detail",

@@ -2,7 +2,7 @@ from django import forms
 from django.core.exceptions import ValidationError
 
 from .identifiers import normalize_orcid
-from .models import MetadataStatus, Organization, Person
+from .models import ExpertiseLevel, ExpertiseTerm, MetadataStatus, Organization, Person
 
 
 class PersonForm(forms.ModelForm):
@@ -127,6 +127,13 @@ class PersonFilterForm(forms.Form):
         required=False,
         empty_label="Any organization",
     )
+    discipline = forms.ModelChoiceField(
+        queryset=ExpertiseTerm.objects.filter(
+            classification_level=ExpertiseLevel.DISCIPLINE
+        ).order_by("term"),
+        required=False,
+        empty_label="Any discipline",
+    )
     missing_orcid = forms.BooleanField(required=False, label="Missing ORCID")
     consent_contact = forms.NullBooleanField(
         required=False,
@@ -143,3 +150,32 @@ class PersonFilterForm(forms.Form):
         required=False,
         choices=[("", "Any status")] + list(MetadataStatus.choices),
     )
+
+
+class ManualDisciplineForm(forms.Form):
+    discipline = forms.ModelChoiceField(
+        queryset=ExpertiseTerm.objects.none(),
+        required=False,
+        empty_label="Choose a discipline",
+    )
+    custom_discipline = forms.CharField(
+        required=False,
+        max_length=255,
+        label="Or enter a local discipline",
+        widget=forms.TextInput(attrs={"placeholder": "e.g. Restoration ecology"}),
+    )
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.fields["discipline"].queryset = ExpertiseTerm.objects.filter(
+            classification_level=ExpertiseLevel.DISCIPLINE
+        ).order_by("term")
+
+    def clean(self):
+        cleaned = super().clean()
+        selected = cleaned.get("discipline")
+        custom = (cleaned.get("custom_discipline") or "").strip()
+        if bool(selected) == bool(custom):
+            raise ValidationError("Choose an existing discipline or enter one local discipline.")
+        cleaned["custom_discipline"] = custom
+        return cleaned

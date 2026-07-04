@@ -38,6 +38,15 @@
       </button>
     </form>
     {% endif %}
+    {% if person.orcid and can_manage_discipline %}
+    <form method="post" action="{% url 'core:person_infer_discipline' pk=person.pk %}">
+      {% csrf_token %}
+      <button type="submit"
+              class="px-3 py-1.5 text-sm font-medium text-teal-700 bg-teal-50 border border-teal-300 rounded-md hover:bg-teal-100">
+        Find research areas
+      </button>
+    </form>
+    {% endif %}
     {% if has_orcid_works and user.role == 'organizer' or has_orcid_works and user.role == 'admin' or has_orcid_works and user.role == 'superadmin' %}
     <form method="post" action="{% url 'core:person_import_publications' pk=person.pk %}">
       {% csrf_token %}
@@ -68,6 +77,10 @@
         {% if person.orcid %}
         <dt class="text-gray-500">ORCID</dt>
         <dd class="font-mono text-gray-800">{{ person.orcid }}</dd>
+        {% endif %}
+        {% if person.email %}
+        <dt class="text-gray-500">Email</dt>
+        <dd><a href="mailto:{{ person.email }}" class="text-indigo-600 hover:underline">{{ person.email }}</a></dd>
         {% endif %}
         <dt class="text-gray-500">Country</dt>
         <dd>{{ person.country|default:"—" }}</dd>
@@ -115,6 +128,143 @@
       </ul>
     </div>
     {% endif %}
+
+    <div class="bg-white border border-gray-200 rounded-lg p-5">
+      <div class="flex items-start justify-between gap-3 mb-3">
+        <div>
+          <h2 class="text-sm font-semibold text-gray-700">Research profile</h2>
+          <p class="text-xs text-gray-500 mt-0.5">Human-approved discipline and explainable publication evidence.</p>
+        </div>
+        {% if latest_discipline_run %}
+        <span class="inline-flex rounded-full px-2 py-0.5 text-xs
+          {% if latest_discipline_run.status == 'completed' %}bg-green-50 text-green-700
+          {% elif latest_discipline_run.status == 'failed' %}bg-red-50 text-red-700
+          {% else %}bg-amber-50 text-amber-700{% endif %}">
+          {{ latest_discipline_run.get_status_display }}
+        </span>
+        {% endif %}
+      </div>
+
+      {% if discipline_assignment %}
+      <div class="rounded-md bg-indigo-50 border border-indigo-100 px-3 py-2 mb-4">
+        <p class="text-xs text-indigo-600">Current discipline</p>
+        <p class="font-medium text-indigo-900">{{ discipline_assignment.term }}</p>
+        <p class="text-xs text-indigo-600 mt-0.5">
+          {{ discipline_assignment.get_assignment_method_display }} · {{ discipline_assignment.assigned_at|date:"Y-m-d" }}
+          {% if discipline_assignment.confidence_score is not None %} · confidence {{ discipline_assignment.confidence_score|floatformat:2 }}{% endif %}
+        </p>
+        {% if can_manage_discipline %}
+        <form method="post" action="{% url 'core:person_discipline_clear' pk=person.pk %}" class="mt-2">
+          {% csrf_token %}
+          <button type="submit" class="text-xs text-indigo-700 hover:underline">Clear assignment</button>
+        </form>
+        {% endif %}
+      </div>
+      {% else %}
+      <p class="text-sm text-gray-500 mb-4">No discipline has been approved yet.</p>
+      {% endif %}
+
+      {% if proposed_discipline %}
+      <div class="border-t border-gray-100 pt-3">
+        <p class="text-xs font-medium uppercase tracking-wide text-gray-500">Recommended discipline</p>
+        <div class="flex items-start justify-between gap-4 mt-1">
+          <div>
+            <p class="font-medium text-gray-800">{{ proposed_discipline.label }}</p>
+            <p class="text-xs text-gray-500">
+              {{ proposed_discipline.works_supported }} supporting work{{ proposed_discipline.works_supported|pluralize }} ·
+              evidence share {{ proposed_discipline.score|floatformat:2 }} ·
+              confidence {{ proposed_discipline.evidence.confidence|floatformat:2 }}
+            </p>
+          </div>
+          {% if can_manage_discipline and latest_discipline_run.status == 'completed' and proposed_discipline.review_status == 'unreviewed' %}
+          <div class="flex gap-2">
+            <form method="post" action="{% url 'core:discipline_candidate_accept' pk=proposed_discipline.pk %}">
+              {% csrf_token %}
+              {% if discipline_assignment.assignment_method == 'manual' %}<input type="hidden" name="replace_manual" value="yes">{% endif %}
+              <button type="submit" class="text-xs px-2 py-1 bg-green-600 text-white rounded hover:bg-green-500">
+                {% if discipline_assignment.assignment_method == 'manual' %}Replace manual assignment{% else %}Accept{% endif %}
+              </button>
+            </form>
+            <form method="post" action="{% url 'core:discipline_candidate_reject' pk=proposed_discipline.pk %}">
+              {% csrf_token %}
+              <button type="submit" class="text-xs px-2 py-1 bg-gray-200 text-gray-700 rounded hover:bg-gray-300">Reject</button>
+            </form>
+          </div>
+          {% elif proposed_discipline.review_status != 'unreviewed' %}
+          <span class="text-xs text-gray-500">{{ proposed_discipline.get_review_status_display }}</span>
+          {% endif %}
+        </div>
+      </div>
+      {% endif %}
+
+      {% if core_area_candidates %}
+      <div class="border-t border-gray-100 pt-3 mt-3">
+        <p class="text-xs font-medium uppercase tracking-wide text-gray-500 mb-2">Three core areas</p>
+        <ul class="space-y-2">
+          {% for candidate in core_area_candidates %}
+          <li class="flex items-center justify-between gap-3 text-sm">
+            <span><span class="text-gray-400 mr-1">{{ candidate.rank }}.</span>{{ candidate.label }}</span>
+            <span class="flex items-center gap-2 text-xs text-gray-500">
+              {{ candidate.works_supported }} work{{ candidate.works_supported|pluralize }} · {{ candidate.score|floatformat:2 }}
+              {% if can_manage_discipline and candidate.review_status != 'accepted' %}
+              <form method="post" action="{% url 'core:core_area_candidate_accept' pk=candidate.pk %}">
+                {% csrf_token %}
+                <button type="submit" class="text-indigo-600 hover:underline">Add to expertise</button>
+              </form>
+              {% elif candidate.review_status == 'accepted' %}<span class="text-green-700">Added</span>{% endif %}
+            </span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+
+      {% if latest_discipline_run %}
+      <div class="border-t border-gray-100 pt-3 mt-3 text-xs text-gray-500">
+        <p>
+          Used {{ latest_discipline_run.works_used }} of {{ latest_discipline_run.works_retrieved }} recent works.
+          Coverage {{ latest_discipline_run.evidence.coverage_ratio|floatformat:2 }};
+          lead over runner-up {{ latest_discipline_run.evidence.runner_up_margin|floatformat:2 }}.
+        </p>
+        {% if latest_discipline_run.error_message %}<p class="text-red-600 mt-1">{{ latest_discipline_run.error_message }}</p>{% endif %}
+        {% if latest_discipline_run.evidence.top_keywords %}
+        <p class="mt-2"><span class="font-medium text-gray-600">Supporting keywords:</span>
+          {% for keyword in latest_discipline_run.evidence.top_keywords %}{{ keyword.label }}{% if not forloop.last %}, {% endif %}{% endfor %}
+        </p>
+        {% endif %}
+        {% if latest_discipline_run.evidence.works %}
+        <details class="mt-2">
+          <summary class="cursor-pointer text-indigo-600">Why these results?</summary>
+          <ul class="mt-2 space-y-2">
+            {% for work in latest_discipline_run.evidence.works %}
+            <li>
+              <span class="font-medium text-gray-700">{{ work.title }}</span>
+              {% if work.publication_date %} ({{ work.publication_date }}){% endif %}
+              {% if not work.used %}<span class="text-amber-700"> — excluded: {{ work.exclusion_reason }}</span>{% endif %}
+              {% if work.used and work.topics %}
+              <span> — {% for topic in work.topics %}{{ topic.subfield }}{% if not forloop.last %}, {% endif %}{% endfor %}</span>
+              {% endif %}
+            </li>
+            {% endfor %}
+          </ul>
+          <p class="mt-2">Scores combine OpenAlex topic scores with a mild, visible recency weight. Citation counts are not used.</p>
+        </details>
+        {% endif %}
+      </div>
+      {% endif %}
+
+      {% if can_manage_discipline %}
+      <details class="border-t border-gray-100 pt-3 mt-3">
+        <summary class="cursor-pointer text-xs font-medium text-indigo-600">Assign discipline manually</summary>
+        <form method="post" action="{% url 'core:person_discipline_manual' pk=person.pk %}" class="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {% csrf_token %}
+          {{ manual_discipline_form.discipline }}
+          {{ manual_discipline_form.custom_discipline }}
+          <button type="submit" class="sm:col-span-2 justify-self-start px-3 py-1.5 text-xs font-medium text-white bg-indigo-600 rounded hover:bg-indigo-500">Save manual discipline</button>
+        </form>
+      </details>
+      {% endif %}
+    </div>
 
     {% if person.expertise.all %}
     <div class="bg-white border border-gray-200 rounded-lg p-5">

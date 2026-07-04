@@ -3,7 +3,7 @@
 import pytest
 from django.urls import reverse
 
-from core.models import Person
+from core.models import Affiliation, Organization, Person
 from metadata.models import MetadataSuggestion, MetadataVerification, SuggestionStatus
 
 
@@ -96,6 +96,63 @@ class TestSuggestionAcceptView:
         client.post(reverse("metadata:suggestion_accept", kwargs={"pk": sug.pk}))
         person.refresh_from_db()
         assert person.family_name == "Byron"
+
+    def test_accept_orcid_employment_creates_primary_affiliation(self, client, organizer):
+        person = _make_person()
+        sug = _make_suggestion(
+            person,
+            field="primary_organization",
+            current="",
+            suggested="University of Toronto",
+            suggested_data={
+                "organization_name": "University of Toronto",
+                "organization_country": "CA",
+                "ror_id": "03dbr7087",
+                "role_title": "Researcher",
+            },
+            confidence_score=0.85,
+        )
+        client.force_login(organizer)
+
+        client.post(reverse("metadata:suggestion_accept", kwargs={"pk": sug.pk}))
+
+        org = Organization.objects.get(name="University of Toronto")
+        assert org.country == "CA"
+        assert org.ror_id == "03dbr7087"
+        affiliation = Affiliation.objects.get(person=person, organization=org)
+        assert affiliation.is_primary is True
+        assert affiliation.role == "Researcher"
+        assert affiliation.source == "accepted_orcid_employment"
+
+    def test_orcid_employment_acceptance_does_not_overwrite_existing_org_fields(
+        self, client, organizer
+    ):
+        org = Organization.objects.create(
+            name="University of Toronto",
+            country="US",
+            ror_id="03dbr7087",
+            source="manual",
+        )
+        person = _make_person()
+        sug = _make_suggestion(
+            person,
+            field="primary_organization",
+            current="",
+            suggested=org.name,
+            suggested_data={
+                "organization_name": org.name,
+                "organization_country": "CA",
+                "ror_id": org.ror_id,
+            },
+            confidence_score=0.85,
+        )
+        client.force_login(organizer)
+
+        client.post(reverse("metadata:suggestion_accept", kwargs={"pk": sug.pk}))
+
+        org.refresh_from_db()
+        assert org.country == "US"
+        assert org.source == "manual"
 
 
 @pytest.mark.django_db

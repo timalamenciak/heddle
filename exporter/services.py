@@ -6,7 +6,7 @@ from typing import Any
 
 from django.db.models import QuerySet
 
-from core.models import Person
+from core.models import Person, PersonDiscipline
 
 _FORMULA_PREFIXES = frozenset({"=", "+", "-", "@", "\t"})
 
@@ -18,6 +18,8 @@ PERSON_COLUMNS: list[tuple[str, str]] = [
     ("continent", "Continent"),
     ("website", "Website"),
     ("primary_organization", "Primary organization"),
+    ("discipline", "Discipline"),
+    ("discipline_source", "Discipline source"),
     ("notes", "Notes"),
     ("consent_contact", "Consent to contact"),
     ("consent_public_profile", "Consent public profile"),
@@ -54,7 +56,9 @@ def export_people_csv(
     writer = csv.writer(output, lineterminator="\r\n")
     writer.writerow([col_labels.get(c, c) for c in columns])
 
-    for person in qs.prefetch_related("affiliations__organization"):
+    for person in qs.prefetch_related("affiliations__organization").select_related(
+        "discipline_assignment__term"
+    ):
         row = [escape_cell(_get_person_field(person, col)) for col in columns]
         writer.writerow(row)
 
@@ -68,6 +72,12 @@ def _get_person_field(person: Person, col: str) -> str:
     if col == "primary_organization":
         org = person.primary_organization
         return str(org) if org else ""
+    if col in {"discipline", "discipline_source"}:
+        try:
+            assignment = person.discipline_assignment
+        except PersonDiscipline.DoesNotExist:
+            return ""
+        return str(assignment.term) if col == "discipline" else assignment.source
     value = getattr(person, col, "")
     if isinstance(value, bool):
         return "Yes" if value else "No"

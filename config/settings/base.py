@@ -41,6 +41,7 @@ INSTALLED_APPS = [
 
 # External enrichment settings
 CROSSREF_MAILTO = env("CROSSREF_MAILTO", default="admin@heddle.local")
+OPENALEX_API_KEY = env("OPENALEX_API_KEY", default="")
 ENRICHMENT_TIMEOUT = env.int("ENRICHMENT_TIMEOUT", default=15)
 ENRICHMENT_MAX_RESPONSE_BYTES = env.int("ENRICHMENT_MAX_RESPONSE_BYTES", default=2 * 1024 * 1024)
 

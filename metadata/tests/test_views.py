@@ -2,6 +2,7 @@
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
 from core.models import Person
 from metadata.checks import check_person_missing_orcid
@@ -12,6 +13,8 @@ from metadata.models import IssueStatus, MetadataIssue
 def person_with_issue(db):
     person = Person.objects.create(given_name="Ada", family_name="Lovelace")
     check_person_missing_orcid(person)
+    Person.objects.filter(pk=person.pk).update(metadata_last_checked_at=timezone.now())
+    person.refresh_from_db()
     return person
 
 
@@ -143,3 +146,13 @@ class TestPersonIssuesPanelView:
             reverse("metadata:person_issues", kwargs={"pk": person_with_issue.pk})
         )
         assert b"85" in response.content  # 100 - 15 = 85
+
+    def test_unchecked_incomplete_person_is_not_shown_as_100(self, client, viewer):
+        person = Person.objects.create(given_name="Unchecked", family_name="Person")
+        client.force_login(viewer)
+
+        response = client.get(reverse("metadata:person_issues", kwargs={"pk": person.pk}))
+
+        assert b"100/100" not in response.content
+        person.refresh_from_db()
+        assert person.metadata_last_checked_at is not None

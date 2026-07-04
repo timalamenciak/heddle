@@ -5,6 +5,7 @@
       <tr>
         <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Name</th>
         <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Organization</th>
+        <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Discipline</th>
         <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Country</th>
         <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">ORCID</th>
         <th class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
@@ -23,6 +24,9 @@
           {% with org=person.primary_organization %}
             {% if org %}{{ org }}{% else %}<span class="text-gray-400">—</span>{% endif %}
           {% endwith %}
+        </td>
+        <td class="px-4 py-3 text-gray-700">
+          {% if person.discipline_assignment %}{{ person.discipline_assignment.term }}{% else %}<span class="text-gray-400">&mdash;</span>{% endif %}
         </td>
         <td class="px-4 py-3 text-gray-700">{{ person.country|default:"—" }}</td>
         <td class="px-4 py-3 text-gray-500 font-mono text-xs">

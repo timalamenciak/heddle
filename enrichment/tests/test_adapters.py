@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import urllib.parse
+
+import pytest
+from django.test import override_settings
+
 from enrichment.adapters.crossref import fetch_crossref_work, parse_crossref_work
 from enrichment.adapters.openalex import (
     fetch_openalex_author,
     fetch_openalex_institution,
+    fetch_openalex_recent_works,
     fetch_openalex_work,
     parse_openalex_author,
     parse_openalex_institution,
@@ -129,6 +135,43 @@ def test_fetch_openalex_work_returns_none_when_empty():
     fetcher = lambda doi: _OA_EMPTY  # noqa: E731
     result = fetch_openalex_work("10.999/none", fetcher=fetcher)
     assert result is None
+
+
+def test_fetch_openalex_recent_works_respects_limit_and_order():
+    captured = []
+
+    def fetcher(orcid, limit):
+        captured.append((orcid, limit))
+        return {"results": [{"id": "W-new"}, {"id": "W-old"}]}
+
+    result = fetch_openalex_recent_works("0000-0001-2345-6789", limit=2, fetcher=fetcher)
+
+    assert captured == [("0000-0001-2345-6789", 2)]
+    assert [work["id"] for work in result] == ["W-new", "W-old"]
+
+
+def test_fetch_openalex_recent_works_rejects_unbounded_limit():
+    with pytest.raises(ValueError):
+        fetch_openalex_recent_works("0000-0001-2345-6789", limit=100, fetcher=lambda *_: {})
+
+
+@override_settings(OPENALEX_API_KEY="test-openalex-key")
+def test_fetch_openalex_recent_works_builds_current_api_query(monkeypatch):
+    captured = []
+
+    def get_json(url):
+        captured.append(url)
+        return {"results": []}
+
+    monkeypatch.setattr("enrichment.adapters.http.get_json", get_json)
+
+    fetch_openalex_recent_works("0000-0001-2345-6789", limit=10)
+
+    query = urllib.parse.parse_qs(urllib.parse.urlsplit(captured[0]).query)
+    assert query["api_key"] == ["test-openalex-key"]
+    assert query["per_page"] == ["10"]
+    assert query["sort"] == ["publication_date:desc"]
+    assert "author.orcid:0000-0001-2345-6789" in query["filter"][0]
 
 
 # ---------------------------------------------------------------------------

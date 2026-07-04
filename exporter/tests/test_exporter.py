@@ -1,6 +1,12 @@
 import pytest
 
-from core.models import Person
+from core.models import (
+    AssignmentMethod,
+    ExpertiseLevel,
+    ExpertiseTerm,
+    Person,
+    PersonDiscipline,
+)
 from exporter.services import escape_cell, export_people_csv
 
 
@@ -97,3 +103,24 @@ class TestExportPeopleCSV:
         csv_out = export_people_csv(qs, ["given_name", "family_name"])
         lines = [line for line in csv_out.strip().split("\r\n") if line]
         assert len(lines) == 1  # header only
+
+    def test_exports_only_approved_discipline(self, db):
+        person = Person.objects.create(given_name="Ada", family_name="Lovelace")
+        term = ExpertiseTerm.objects.create(
+            term="=Risky discipline",
+            classification_level=ExpertiseLevel.DISCIPLINE,
+        )
+        PersonDiscipline.objects.create(
+            person=person,
+            term=term,
+            assignment_method=AssignmentMethod.MANUAL,
+            source="manual",
+        )
+
+        csv_out = export_people_csv(
+            Person.objects.all(),
+            ["given_name", "discipline", "discipline_source"],
+        )
+
+        assert "'=Risky discipline" in csv_out
+        assert "manual" in csv_out

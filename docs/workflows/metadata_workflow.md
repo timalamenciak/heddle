@@ -12,7 +12,10 @@ The score is computed from open metadata issues: each issue deducts `weight` poi
 Weights are stored in the database so they can be tuned without a code change.
 The score is always shown with a **why-this-score breakdown** — never an opaque number.
 
-A record with no open issues scores **100**.
+A record scores **100** only after its checks have run and produced no open issues.
+The first score request runs person checks automatically and records
+`metadata_last_checked_at`; an unchecked record is never treated as perfect merely
+because no issues have been created yet.
 
 ## Issue severities
 
@@ -92,9 +95,15 @@ After resolving all issues on a person, an Admin+ can change `metadata_status` t
 ## ORCID suggestions
 
 When an ORCID sync (`Sync ORCID` button) fetches new data, **nothing is overwritten
-automatically**. Instead, each differing field becomes a **MetadataSuggestion** with
-`status=open`. An organiser reviews suggestions on the Suggestions page and accepts or
-rejects each one. Acceptance writes the new value and records a `MetadataVerification`.
+automatically**. Running **Find research areas** also refreshes ORCID before calculating
+the discipline. Differing names and the most recent current employment become
+**MetadataSuggestion** records with `status=open`. Employment evidence includes the
+organization, role, department, country, and ROR identifier when ORCID provides them.
+
+An organiser reviews suggestions on the Suggestions page and accepts or rejects each
+one. Accepting an employment suggestion creates or links the organization and makes the
+affiliation primary. Existing organization values are not overwritten. Every acceptance
+records a `MetadataVerification`.
 
 This ensures derived data never silently overwrites human-entered data.
 

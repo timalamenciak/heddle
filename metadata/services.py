@@ -15,6 +15,9 @@ def run_checks_for_person(person: Person) -> None:
     """Run all enabled person checks against a single Person."""
     for fn in PERSON_CHECKS:
         fn(person)
+    checked_at = timezone.now()
+    Person.objects.filter(pk=person.pk).update(metadata_last_checked_at=checked_at)
+    person.metadata_last_checked_at = checked_at
 
 
 def run_checks_for_organization(org: Organization) -> None:
@@ -73,6 +76,11 @@ QualityBreakdownItem = dict  # {"check_code", "check_name", "severity", "weight"
 
 def compute_person_quality(person: Person) -> tuple[int, list[QualityBreakdownItem]]:
     """Return (score 0–100, breakdown list) for a Person."""
+    if (
+        person.metadata_last_checked_at is None
+        or person.metadata_last_checked_at < person.updated_at
+    ):
+        run_checks_for_person(person)
     open_issues = MetadataIssue.objects.filter(
         person=person, status=IssueStatus.OPEN
     ).select_related("metadata_check")

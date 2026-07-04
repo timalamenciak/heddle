@@ -61,6 +61,50 @@ MOCK_RECORD_DIVERGED = {
     "activities-summary": {"works": {"group": []}, "employments": {"affiliation-group": []}},
 }
 
+MOCK_RECORD_EMPLOYMENT = {
+    "person": {
+        "name": {
+            "given-names": {"value": _GIVEN},
+            "family-name": {"value": _FAMILY},
+        }
+    },
+    "activities-summary": {
+        "works": {"group": []},
+        "employments": {
+            "affiliation-group": [
+                {
+                    "summaries": [
+                        {
+                            "employment-summary": {
+                                "put-code": 987,
+                                "display-index": "1",
+                                "department-name": "Ecology",
+                                "role-title": "Research Scientist",
+                                "start-date": {"year": {"value": "2023"}},
+                                "end-date": None,
+                                "organization": {
+                                    "name": "University of Toronto",
+                                    "address": {
+                                        "city": "Toronto",
+                                        "region": "Ontario",
+                                        "country": "CA",
+                                    },
+                                    "disambiguated-organization": {
+                                        "disambiguated-organization-identifier": (
+                                            "https://ror.org/03dbr7087"
+                                        ),
+                                        "disambiguation-source": "ROR",
+                                    },
+                                },
+                            }
+                        }
+                    ]
+                }
+            ]
+        },
+    },
+}
+
 
 def _fetcher(record: dict):
     return lambda orcid: record
@@ -203,3 +247,53 @@ class TestSyncPersonOrcid:
         person = _make_person(given_name="ada", family_name="lovelace", orcid="0000-0001-2345-6789")
         sync_person_orcid(person, fetcher=_fetcher(MOCK_RECORD))
         assert MetadataSuggestion.objects.filter(person=person).count() == 0
+
+    def test_current_employment_creates_structured_organization_suggestion(self):
+        person = _make_person(orcid="0000-0001-2345-6789")
+
+        sync_person_orcid(person, fetcher=_fetcher(MOCK_RECORD_EMPLOYMENT))
+
+        suggestion = MetadataSuggestion.objects.get(
+            person=person,
+            field_name="primary_organization",
+        )
+        assert suggestion.suggested_value == "University of Toronto"
+        assert suggestion.suggested_data["role_title"] == "Research Scientist"
+        assert suggestion.suggested_data["department_name"] == "Ecology"
+        assert suggestion.suggested_data["organization_country"] == "CA"
+        assert suggestion.suggested_data["ror_id"] == "03dbr7087"
+        assert suggestion.confidence_score == 0.85
+
+    def test_past_employment_is_not_suggested_as_current_organization(self):
+        record = {
+            **MOCK_RECORD_EMPLOYMENT,
+            "activities-summary": {
+                **MOCK_RECORD_EMPLOYMENT["activities-summary"],
+                "employments": {
+                    "affiliation-group": [
+                        {
+                            "summaries": [
+                                {
+                                    "employment-summary": {
+                                        **MOCK_RECORD_EMPLOYMENT["activities-summary"][
+                                            "employments"
+                                        ]["affiliation-group"][0]["summaries"][0][
+                                            "employment-summary"
+                                        ],
+                                        "end-date": {"year": {"value": "2024"}},
+                                    }
+                                }
+                            ]
+                        }
+                    ]
+                },
+            },
+        }
+        person = _make_person(orcid="0000-0001-2345-6789")
+
+        sync_person_orcid(person, fetcher=_fetcher(record))
+
+        assert not MetadataSuggestion.objects.filter(
+            person=person,
+            field_name="primary_organization",
+        ).exists()

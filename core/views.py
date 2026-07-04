@@ -5,6 +5,7 @@ from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
 from django.db.models import Q
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views import View
 from django.views.generic import DetailView
 
@@ -13,8 +14,25 @@ from accounts.models import Role
 from audit.services import record_audit
 from metadata.models import MetadataSuggestion, SuggestionStatus
 
-from .forms import OrganizationForm, PersonFilterForm, PersonForm
-from .models import Affiliation, Collaboration, Organization, Person, Publication
+from .discipline_service import expertise_term_for_candidate, run_discipline_inference
+from .forms import ManualDisciplineForm, OrganizationForm, PersonFilterForm, PersonForm
+from .models import (
+    Affiliation,
+    AssignmentMethod,
+    CandidateKind,
+    CandidateReviewStatus,
+    Collaboration,
+    DisciplineCandidate,
+    ExpertiseLevel,
+    ExpertiseTerm,
+    InferenceRunStatus,
+    Organization,
+    Person,
+    PersonDiscipline,
+    PersonExpertise,
+    Publication,
+    Vocabulary,
+)
 from .orcid_service import sync_person_orcid
 from .publication_service import import_orcid_works_for_person
 
@@ -41,6 +59,8 @@ def _apply_person_filters(qs, form):
         qs = qs.filter(continent=d["continent"])
     if d.get("organization"):
         qs = qs.filter(affiliations__organization=d["organization"])
+    if d.get("discipline"):
+        qs = qs.filter(discipline_assignment__term=d["discipline"])
     if d.get("missing_orcid"):
         qs = qs.filter(orcid__isnull=True)
     if d.get("consent_contact") is not None:
@@ -59,6 +79,7 @@ class PersonListView(LoginRequiredMixin, View):
         qs = Person.objects.select_related("verified_by").prefetch_related(
             "affiliations__organization"
         )
+        qs = qs.select_related("discipline_assignment__term")
         qs = _apply_person_filters(qs, form)
         paginator = Paginator(qs, PAGE_SIZE)
         page = paginator.get_page(request.GET.get("page", 1))
@@ -77,7 +98,7 @@ class PersonDetailView(LoginRequiredMixin, DetailView):
     def get_queryset(self):
         return Person.objects.prefetch_related(
             "affiliations__organization", "expertise__term"
-        ).select_related("verified_by")
+        ).select_related("verified_by", "discipline_assignment__term")
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
@@ -97,6 +118,26 @@ class PersonDetailView(LoginRequiredMixin, DetailView):
             .order_by("-publication_count")
         )
         ctx["has_orcid_works"] = self.object.orcid_works.exists()
+        latest_run = (
+            self.object.discipline_inference_runs.prefetch_related("candidates").first()
+        )
+        candidates = list(latest_run.candidates.all()) if latest_run else []
+        ctx["latest_discipline_run"] = latest_run
+        ctx["discipline_candidates"] = [
+            candidate for candidate in candidates if candidate.kind == CandidateKind.DISCIPLINE
+        ]
+        ctx["core_area_candidates"] = [
+            candidate for candidate in candidates if candidate.kind == CandidateKind.CORE_AREA
+        ]
+        ctx["proposed_discipline"] = next(
+            (candidate for candidate in ctx["discipline_candidates"] if candidate.rank == 1),
+            None,
+        )
+        ctx["manual_discipline_form"] = ManualDisciplineForm()
+        ctx["can_manage_discipline"] = self.request.user.has_min_role(Role.ORGANIZER)
+        ctx["discipline_assignment"] = PersonDiscipline.objects.filter(
+            person=self.object
+        ).select_related("term", "assigned_by", "inference_run").first()
         return ctx
 
 
@@ -223,6 +264,247 @@ class ImportORCIDPublicationsView(RoleRequiredMixin, View):
             f"{counts['created']} new, {counts['merged']} merged, "
             f"{counts['authors_linked']} authorships linked.",
         )
+        return redirect("core:person_detail", pk=person.pk)
+
+
+class DisciplineInferenceView(RoleRequiredMixin, View):
+    """POST-only: calculate reviewable discipline candidates from recent works."""
+
+    required_role = Role.ORGANIZER
+
+    def post(self, request, pk):
+        person = get_object_or_404(Person, pk=pk)
+        orcid_suggestions = []
+        try:
+            orcid_suggestions = sync_person_orcid(person)
+        except Exception:  # noqa: BLE001
+            logger.warning("Automatic ORCID refresh failed for person %s", person.pk)
+            messages.warning(
+                request,
+                "ORCID could not be refreshed, so the existing record was used for inference.",
+            )
+        try:
+            run = run_discipline_inference(person)
+        except Exception:  # noqa: BLE001
+            logger.warning("Discipline inference failed for person %s", person.pk)
+            messages.error(
+                request,
+                "Research-area inference failed. The safe error summary is shown below.",
+            )
+        else:
+            record_audit(
+                request,
+                "person.discipline.infer",
+                person,
+                changes={
+                    "run_id": str(run.pk),
+                    "status": run.status,
+                    "works_retrieved": run.works_retrieved,
+                    "works_used": run.works_used,
+                    "orcid_suggestions_created": len(orcid_suggestions),
+                },
+            )
+            if run.status == InferenceRunStatus.COMPLETED:
+                messages.success(
+                    request,
+                    f"ORCID refreshed; found research-area candidates from "
+                    f"{run.works_used} recent works and created "
+                    f"{len(orcid_suggestions)} review suggestion(s).",
+                )
+            else:
+                messages.warning(
+                    request,
+                    "There was not enough classified publication evidence "
+                    "to recommend a discipline.",
+                )
+        return redirect("core:person_detail", pk=person.pk)
+
+
+class DisciplineCandidateAcceptView(RoleRequiredMixin, View):
+    required_role = Role.ORGANIZER
+
+    def post(self, request, pk):
+        candidate = get_object_or_404(
+            DisciplineCandidate.objects.select_related("inference_run__person"),
+            pk=pk,
+            kind=CandidateKind.DISCIPLINE,
+            rank=1,
+            review_status=CandidateReviewStatus.UNREVIEWED,
+        )
+        person = candidate.inference_run.person
+        if candidate.inference_run.status != InferenceRunStatus.COMPLETED:
+            messages.error(request, "This inference does not contain enough evidence to accept.")
+            return redirect("core:person_detail", pk=person.pk)
+
+        current = PersonDiscipline.objects.filter(person=person).first()
+        replacing_manual = current and current.assignment_method == AssignmentMethod.MANUAL
+        if replacing_manual and request.POST.get("replace_manual") != "yes":
+            messages.warning(
+                request,
+                "The existing manual discipline was preserved. "
+                "Use the explicit replace action if needed.",
+            )
+            return redirect("core:person_detail", pk=person.pk)
+
+        term = expertise_term_for_candidate(candidate)
+        confidence = candidate.evidence.get("confidence", candidate.score)
+        PersonDiscipline.objects.update_or_create(
+            person=person,
+            defaults={
+                "term": term,
+                "assignment_method": AssignmentMethod.INFERENCE,
+                "source": "accepted_openalex_inference",
+                "confidence_score": confidence,
+                "inference_run": candidate.inference_run,
+                "assigned_by": request.user,
+                "assigned_at": timezone.now(),
+            },
+        )
+        candidate.review_status = CandidateReviewStatus.ACCEPTED
+        candidate.reviewed_by = request.user
+        candidate.reviewed_at = timezone.now()
+        candidate.save(update_fields=["review_status", "reviewed_by", "reviewed_at"])
+        record_audit(
+            request,
+            "person.discipline.accept",
+            person,
+            changes={"candidate_id": str(candidate.pk), "term_id": str(term.pk)},
+        )
+        messages.success(request, f"Accepted discipline: {term.term}.")
+        return redirect("core:person_detail", pk=person.pk)
+
+
+class DisciplineCandidateRejectView(RoleRequiredMixin, View):
+    required_role = Role.ORGANIZER
+
+    def post(self, request, pk):
+        candidate = get_object_or_404(
+            DisciplineCandidate.objects.select_related("inference_run__person"),
+            pk=pk,
+            kind=CandidateKind.DISCIPLINE,
+            rank=1,
+            review_status=CandidateReviewStatus.UNREVIEWED,
+        )
+        candidate.review_status = CandidateReviewStatus.REJECTED
+        candidate.reviewed_by = request.user
+        candidate.reviewed_at = timezone.now()
+        candidate.save(update_fields=["review_status", "reviewed_by", "reviewed_at"])
+        person = candidate.inference_run.person
+        record_audit(
+            request,
+            "person.discipline.reject",
+            person,
+            changes={"candidate_id": str(candidate.pk)},
+        )
+        messages.success(
+            request,
+            "Discipline recommendation rejected; existing data was unchanged.",
+        )
+        return redirect("core:person_detail", pk=person.pk)
+
+
+class CoreAreaAcceptView(RoleRequiredMixin, View):
+    required_role = Role.ORGANIZER
+
+    def post(self, request, pk):
+        candidate = get_object_or_404(
+            DisciplineCandidate.objects.select_related("inference_run__person"),
+            pk=pk,
+            kind=CandidateKind.CORE_AREA,
+        )
+        person = candidate.inference_run.person
+        term = expertise_term_for_candidate(candidate)
+        expertise, created = PersonExpertise.objects.get_or_create(
+            person=person,
+            term=term,
+            defaults={
+                "source": "accepted_openalex_inference",
+                "confidence_score": candidate.evidence.get("confidence", candidate.score),
+                "inference_run": candidate.inference_run,
+                "verified_by": request.user,
+                "verified_at": timezone.now(),
+            },
+        )
+        candidate.review_status = CandidateReviewStatus.ACCEPTED
+        candidate.reviewed_by = request.user
+        candidate.reviewed_at = timezone.now()
+        candidate.save(update_fields=["review_status", "reviewed_by", "reviewed_at"])
+        record_audit(
+            request,
+            "person.core_area.accept",
+            person,
+            changes={
+                "candidate_id": str(candidate.pk),
+                "expertise_id": str(expertise.pk),
+                "created": created,
+            },
+        )
+        messages.success(request, f"Added core area to expertise: {term.term}.")
+        return redirect("core:person_detail", pk=person.pk)
+
+
+class ManualDisciplineView(RoleRequiredMixin, View):
+    required_role = Role.ORGANIZER
+
+    def post(self, request, pk):
+        person = get_object_or_404(Person, pk=pk)
+        form = ManualDisciplineForm(request.POST)
+        if not form.is_valid():
+            messages.error(request, "Choose one existing discipline or enter one local discipline.")
+            return redirect("core:person_detail", pk=person.pk)
+
+        term = form.cleaned_data["discipline"]
+        custom = form.cleaned_data["custom_discipline"]
+        if custom:
+            term = ExpertiseTerm.objects.filter(term__iexact=custom).first()
+            if not term:
+                term = ExpertiseTerm.objects.create(
+                    term=custom,
+                    source_vocabulary=Vocabulary.LOCAL,
+                    classification_level=ExpertiseLevel.DISCIPLINE,
+                )
+            elif term.classification_level != ExpertiseLevel.DISCIPLINE:
+                term.classification_level = ExpertiseLevel.DISCIPLINE
+                term.save(update_fields=["classification_level"])
+
+        PersonDiscipline.objects.update_or_create(
+            person=person,
+            defaults={
+                "term": term,
+                "assignment_method": AssignmentMethod.MANUAL,
+                "source": "manual",
+                "confidence_score": None,
+                "inference_run": None,
+                "assigned_by": request.user,
+                "assigned_at": timezone.now(),
+            },
+        )
+        record_audit(
+            request,
+            "person.discipline.manual_assign",
+            person,
+            changes={"term_id": str(term.pk)},
+        )
+        messages.success(request, f"Manually assigned discipline: {term.term}.")
+        return redirect("core:person_detail", pk=person.pk)
+
+
+class DisciplineClearView(RoleRequiredMixin, View):
+    required_role = Role.ORGANIZER
+
+    def post(self, request, pk):
+        person = get_object_or_404(Person, pk=pk)
+        assignment = PersonDiscipline.objects.filter(person=person).select_related("term").first()
+        if assignment:
+            term_id = str(assignment.term_id)
+            assignment.delete()
+            record_audit(
+                request,
+                "person.discipline.clear",
+                person,
+                changes={"term_id": term_id},
+            )
+            messages.success(request, "Discipline assignment cleared.")
         return redirect("core:person_detail", pk=person.pk)
 
 

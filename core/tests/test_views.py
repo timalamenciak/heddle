@@ -67,6 +67,14 @@ class TestPersonDetailView:
         assert response.status_code == 200
         assert b"Ada" in response.content
 
+    def test_shows_email_to_authenticated_user(self, client, viewer, person):
+        client.force_login(viewer)
+
+        response = client.get(reverse("core:person_detail", kwargs={"pk": person.pk}))
+
+        assert b"ada@example.com" in response.content
+        assert b"mailto:ada@example.com" in response.content
+
 
 @pytest.mark.django_db
 class TestPersonEditView:

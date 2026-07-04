@@ -215,6 +215,11 @@ class MetadataSuggestion(models.Model):
     field_name = models.CharField(max_length=100)
     current_value = models.TextField(blank=True)
     suggested_value = models.TextField()
+    suggested_data = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text="Structured, source-specific evidence needed to apply this suggestion safely.",
+    )
     source = models.CharField(max_length=100, default="orcid_sync")
     confidence_score = models.FloatField(
         default=1.0, help_text="0.0–1.0 confidence in this suggestion."

@@ -5,6 +5,8 @@ from __future__ import annotations
 import urllib.parse
 from typing import Any
 
+from django.conf import settings
+
 _BASE = "https://api.openalex.org/"
 
 _INST_TYPE_MAP: dict[str, str] = {
@@ -20,30 +22,67 @@ _INST_TYPE_MAP: dict[str, str] = {
 }
 
 _WORK_SELECT = "id,title,publication_year,type,primary_location"
-_AUTHOR_SELECT = "id,display_name,last_known_institutions,x_concepts"
+_AUTHOR_SELECT = "id,display_name,last_known_institutions"
 _INST_SELECT = "id,display_name,country_code,type,homepage_url"
+_RECENT_WORK_SELECT = (
+    "id,doi,title,publication_date,publication_year,type,is_retracted,is_paratext,"
+    "primary_topic,topics,keywords"
+)
+
+
+class OpenAlexConfigurationError(RuntimeError):
+    pass
+
+
+def _api_url(path: str, params: dict[str, Any]) -> str:
+    api_key = settings.OPENALEX_API_KEY
+    if not api_key:
+        raise OpenAlexConfigurationError("OPENALEX_API_KEY is not configured.")
+    return f"{_BASE}{path}?{urllib.parse.urlencode({**params, 'api_key': api_key})}"
 
 
 def _default_work_fetcher(doi: str) -> dict[str, Any]:
     from .http import get_json
 
-    enc = urllib.parse.quote(doi, safe="")
-    url = f"{_BASE}works?filter=doi:{enc}&select={_WORK_SELECT}&per-page=1"
+    url = _api_url(
+        "works",
+        {"filter": f"doi:{doi}", "select": _WORK_SELECT, "per_page": 1},
+    )
     return get_json(url)
 
 
 def _default_author_fetcher(orcid: str) -> dict[str, Any]:
     from .http import get_json
 
-    url = f"{_BASE}authors?filter=orcid:{orcid}&select={_AUTHOR_SELECT}&per-page=1"
+    url = _api_url(
+        "authors",
+        {"filter": f"orcid:{orcid}", "select": _AUTHOR_SELECT, "per_page": 1},
+    )
     return get_json(url)
 
 
 def _default_institution_fetcher(ror_id: str) -> dict[str, Any]:
     from .http import get_json
 
-    enc = urllib.parse.quote(ror_id, safe="")
-    url = f"{_BASE}institutions?filter=ror:{enc}&select={_INST_SELECT}&per-page=1"
+    url = _api_url(
+        "institutions",
+        {"filter": f"ror:{ror_id}", "select": _INST_SELECT, "per_page": 1},
+    )
+    return get_json(url)
+
+
+def _default_recent_works_fetcher(orcid: str, limit: int) -> dict[str, Any]:
+    from .http import get_json
+
+    url = _api_url(
+        "works",
+        {
+            "filter": f"author.orcid:{orcid},is_retracted:false",
+            "sort": "publication_date:desc",
+            "select": _RECENT_WORK_SELECT,
+            "per_page": limit,
+        },
+    )
     return get_json(url)
 
 
@@ -69,6 +108,21 @@ def fetch_openalex_institution(ror_id: str, *, fetcher=None) -> dict[str, Any] |
     data = fn(ror_id)
     results = data.get("results", [])
     return results[0] if results else None
+
+
+def fetch_openalex_recent_works(
+    orcid: str,
+    *,
+    limit: int = 10,
+    fetcher=None,
+) -> list[dict[str, Any]]:
+    """Return a researcher's most recent OpenAlex works in publication-date order."""
+    if limit < 1 or limit > 25:
+        raise ValueError("OpenAlex recent-work limit must be between 1 and 25.")
+    fn = fetcher or _default_recent_works_fetcher
+    data = fn(orcid, limit)
+    results = data.get("results", [])
+    return [item for item in results[:limit] if isinstance(item, dict)]
 
 
 def parse_openalex_work(item: dict[str, Any]) -> dict[str, Any]:
