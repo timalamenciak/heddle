@@ -1,7 +1,16 @@
 import pytest
 from django.urls import reverse
 
-from core.models import Affiliation, Organization, Person
+from core.models import (
+    Affiliation,
+    AssignmentMethod,
+    ExpertiseLevel,
+    ExpertiseTerm,
+    Organization,
+    Person,
+    PersonDiscipline,
+    Vocabulary,
+)
 
 
 @pytest.fixture
@@ -133,6 +142,79 @@ class TestPersonEditView:
         assert person.position == "Professor"
         assert person.primary_organization == org
         assert person.institution_country == "CA"
+
+    def test_free_text_manual_discipline_creates_reusable_local_term(
+        self, client, contributor, person
+    ):
+        client.force_login(contributor)
+
+        response = client.post(
+            reverse("core:person_detail", kwargs={"pk": person.pk}),
+            {
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+                "email": "ada@example.com",
+                "orcid": "",
+                "organization": "",
+                "organization_role": "",
+                "discipline": "Social-ecological systems",
+            },
+        )
+
+        assert response.status_code == 302
+        assignment = PersonDiscipline.objects.select_related("term").get(person=person)
+        assert assignment.assignment_method == AssignmentMethod.MANUAL
+        assert assignment.term.term == "Social-ecological systems"
+        assert assignment.term.source_vocabulary == Vocabulary.LOCAL
+
+    def test_manual_discipline_autocomplete_includes_terms_used_elsewhere(
+        self, client, contributor, person
+    ):
+        term = ExpertiseTerm.objects.create(
+            term="Social-ecological systems",
+            classification_level=ExpertiseLevel.DISCIPLINE,
+        )
+        other = Person.objects.create(given_name="Other", family_name="Scholar")
+        PersonDiscipline.objects.create(
+            person=other,
+            term=term,
+            assignment_method=AssignmentMethod.MANUAL,
+            source="manual",
+        )
+        client.force_login(contributor)
+
+        response = client.get(reverse("core:person_detail", kwargs={"pk": person.pk}))
+
+        assert b'list="discipline-options"' in response.content
+        assert b'value="Social-ecological systems"' in response.content
+
+    def test_free_text_manual_discipline_reuses_existing_term_case_insensitively(
+        self, client, contributor, person
+    ):
+        term = ExpertiseTerm.objects.create(
+            term="Social-ecological systems",
+            source_vocabulary=Vocabulary.LOCAL,
+            classification_level=ExpertiseLevel.DISCIPLINE,
+        )
+        client.force_login(contributor)
+
+        response = client.post(
+            reverse("core:person_detail", kwargs={"pk": person.pk}),
+            {
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+                "email": "ada@example.com",
+                "orcid": "",
+                "organization": "",
+                "organization_role": "",
+                "discipline": "social-ecological systems",
+            },
+        )
+
+        assert response.status_code == 302
+        assignment = PersonDiscipline.objects.get(person=person)
+        assert assignment.term == term
+        assert ExpertiseTerm.objects.filter(term__iexact=term.term).count() == 1
 
     def test_admin_cannot_see_private_notes_in_viewer_form(self, client, viewer, person):
         client.force_login(viewer)

@@ -3,6 +3,7 @@ from django.core.exceptions import ValidationError
 
 from .identifiers import normalize_orcid
 from .models import (
+    AssignmentMethod,
     ExpertiseLevel,
     ExpertiseTerm,
     Organization,
@@ -23,11 +24,17 @@ class PersonForm(forms.ModelForm):
         required=False,
         help_text="Position at the primary institution",
     )
-    discipline = forms.ModelChoiceField(
-        queryset=ExpertiseTerm.objects.none(),
+    discipline = forms.CharField(
+        label="Manual discipline",
+        max_length=255,
         required=False,
-        empty_label="No manual discipline",
-        help_text="Optional manual override. ORCID suggestions appear on the person page.",
+        help_text="Use the specific wording that best describes this person's work.",
+        widget=forms.TextInput(
+            attrs={
+                "placeholder": "e.g. Social-ecological systems",
+                "list": "discipline-options",
+            }
+        ),
     )
 
     class Meta:
@@ -45,9 +52,14 @@ class PersonForm(forms.ModelForm):
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.user = user
-        self.fields["discipline"].queryset = ExpertiseTerm.objects.filter(
-            classification_level=ExpertiseLevel.DISCIPLINE
-        ).order_by("term")
+        self.discipline_options = (
+            ExpertiseTerm.objects.filter(
+                classification_level=ExpertiseLevel.DISCIPLINE,
+                discipline_assignments__assignment_method=AssignmentMethod.MANUAL,
+            )
+            .distinct()
+            .order_by("term")
+        )
         # Pre-populate org fields from existing primary affiliation
         if self.instance.pk:
             primary_org = self.instance.primary_organization
@@ -57,7 +69,9 @@ class PersonForm(forms.ModelForm):
                 if aff:
                     self.fields["organization_role"].initial = aff.role
             try:
-                self.fields["discipline"].initial = self.instance.discipline_assignment.term_id
+                assignment = self.instance.discipline_assignment
+                if assignment.assignment_method == "manual":
+                    self.fields["discipline"].initial = assignment.term.term
             except PersonDiscipline.DoesNotExist:
                 pass
 
@@ -69,6 +83,9 @@ class PersonForm(forms.ModelForm):
         if normalized is None:
             raise ValidationError("Enter an ORCID with a valid MOD 11-2 check digit.")
         return normalized
+
+    def clean_discipline(self):
+        return (self.cleaned_data.get("discipline") or "").strip()
 
 
 class OrganizationForm(forms.ModelForm):

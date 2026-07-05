@@ -77,6 +77,9 @@
     <div>
       <label for="{{ form.discipline.id_for_label }}" class="block text-xs font-medium text-gray-600 mb-1">Manual discipline</label>
       {{ form.discipline }}
+      <datalist id="discipline-options">
+        {% for term in form.discipline_options %}<option value="{{ term.term }}"></option>{% endfor %}
+      </datalist>
       <p class="text-xs text-gray-400 mt-0.5">{{ form.discipline.help_text }}</p>
     </div>
   </div>

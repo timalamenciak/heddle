@@ -24,11 +24,14 @@ from .models import (
     CandidateReviewStatus,
     Collaboration,
     DisciplineCandidate,
+    ExpertiseLevel,
+    ExpertiseTerm,
     InferenceRunStatus,
     Organization,
     Person,
     PersonDiscipline,
     Publication,
+    Vocabulary,
 )
 from .orcid_service import sync_person_orcid
 
@@ -219,10 +222,20 @@ def _save_profile_relationships(person: Person, form: PersonForm, user) -> None:
     selected_discipline = form.cleaned_data.get("discipline")
     assignment = PersonDiscipline.objects.filter(person=person).first()
     if selected_discipline:
+        term = ExpertiseTerm.objects.filter(term__iexact=selected_discipline).first()
+        if term is None:
+            term = ExpertiseTerm.objects.create(
+                term=selected_discipline,
+                source_vocabulary=Vocabulary.LOCAL,
+                classification_level=ExpertiseLevel.DISCIPLINE,
+            )
+        elif term.classification_level != ExpertiseLevel.DISCIPLINE:
+            term.classification_level = ExpertiseLevel.DISCIPLINE
+            term.save(update_fields=["classification_level"])
         PersonDiscipline.objects.update_or_create(
             person=person,
             defaults={
-                "term": selected_discipline,
+                "term": term,
                 "assignment_method": AssignmentMethod.MANUAL,
                 "source": "manual",
                 "confidence_score": None,

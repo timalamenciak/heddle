@@ -77,7 +77,10 @@
       <div class="sm:col-span-2">
         <label for="{{ form.discipline.id_for_label }}" class="block text-xs font-medium text-gray-600 mb-1">Manual discipline</label>
         {{ form.discipline }}
-        <p class="text-xs text-gray-400 mt-1">Optional. Leave blank to use the ORCID suggestion as guidance only.</p>
+        <datalist id="discipline-options">
+          {% for term in form.discipline_options %}<option value="{{ term.term }}"></option>{% endfor %}
+        </datalist>
+        <p class="text-xs text-gray-400 mt-1">Type a specific discipline or choose one previously used for another person.</p>
       </div>
     </div>
 
@@ -99,43 +102,41 @@
   {% endif %}
 
   <div class="bg-white border border-gray-200 rounded-lg p-5">
-    <div class="flex items-start justify-between gap-4">
-      <div>
-        <h2 class="text-sm font-semibold text-gray-700">Discipline</h2>
-        {% if discipline_assignment %}
-        <p class="mt-1 font-medium text-gray-900">{{ discipline_assignment.term }}</p>
-        <p class="text-xs text-gray-500">{{ discipline_assignment.get_assignment_method_display }}</p>
-        {% else %}
-        <p class="mt-1 text-sm text-gray-500">No discipline selected.</p>
-        {% endif %}
-      </div>
+    <div class="flex items-start justify-between gap-4 mb-4">
+      <h2 class="text-sm font-semibold text-gray-700">Research disciplines</h2>
       {% if latest_discipline_run %}
-      <span class="text-xs text-gray-500">Updated {{ latest_discipline_run.completed_at|date:"Y-m-d" }}</span>
+      <span class="text-xs text-gray-500">OpenAlex updated {{ latest_discipline_run.completed_at|date:"Y-m-d" }}</span>
       {% endif %}
     </div>
 
-    {% if proposed_discipline %}
-    <div class="mt-4 rounded-md bg-teal-50 border border-teal-100 px-4 py-3 flex items-center justify-between gap-4">
-      <div>
-        <p class="text-xs font-medium uppercase tracking-wide text-teal-700">Suggested from ORCID works</p>
-        <p class="font-medium text-teal-950">{{ proposed_discipline.label }}</p>
-        <p class="text-xs text-teal-700">{{ proposed_discipline.works_supported }} supporting work{{ proposed_discipline.works_supported|pluralize }}</p>
+    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+      <div class="rounded-md border border-gray-200 px-4 py-3">
+        <p class="text-xs font-medium uppercase tracking-wide text-gray-500">Manual discipline</p>
+        {% if discipline_assignment.assignment_method == 'manual' %}
+        <p class="mt-1 font-medium text-gray-900">{{ discipline_assignment.term }}</p>
+        <p class="text-xs text-gray-500">Human-entered, specific wording</p>
+        {% else %}
+        <p class="mt-1 text-sm text-gray-500">Not set</p>
+        {% endif %}
       </div>
-      {% if can_refresh_orcid and proposed_discipline.review_status == 'unreviewed' %}
-      <form method="post" action="{% url 'core:discipline_candidate_accept' pk=proposed_discipline.pk %}">
-        {% csrf_token %}
-        {% if discipline_assignment.assignment_method == 'manual' %}<input type="hidden" name="replace_manual" value="yes">{% endif %}
-        <button type="submit" class="px-3 py-1.5 text-sm font-medium text-white bg-teal-700 rounded-md hover:bg-teal-600">
-          Use suggestion
-        </button>
-      </form>
-      {% endif %}
+
+      <div class="rounded-md bg-teal-50 border border-teal-100 px-4 py-3">
+        <p class="text-xs font-medium uppercase tracking-wide text-teal-700">OpenAlex discipline</p>
+        {% if proposed_discipline %}
+        <p class="mt-1 font-medium text-teal-950">{{ proposed_discipline.label }}</p>
+        <p class="text-xs text-teal-700">Broad classification from {{ proposed_discipline.works_supported }} supporting work{{ proposed_discipline.works_supported|pluralize }}</p>
+        {% elif discipline_assignment.assignment_method == 'inference' %}
+        <p class="mt-1 font-medium text-teal-950">{{ discipline_assignment.term }}</p>
+        <p class="text-xs text-teal-700">Broad classification from publication evidence</p>
+        {% elif latest_discipline_run.status == 'insufficient' %}
+        <p class="mt-1 text-sm text-amber-700">Not enough recent work evidence.</p>
+        {% elif latest_discipline_run.status == 'failed' %}
+        <p class="mt-1 text-sm text-red-700">Suggestion unavailable.</p>
+        {% else %}
+        <p class="mt-1 text-sm text-gray-500">Not calculated</p>
+        {% endif %}
+      </div>
     </div>
-    {% elif latest_discipline_run.status == 'insufficient' %}
-    <p class="mt-3 text-sm text-amber-700">ORCID does not contain enough recent work evidence for a suggestion.</p>
-    {% elif latest_discipline_run.status == 'failed' %}
-    <p class="mt-3 text-sm text-red-700">The ORCID refresh could not produce a suggestion.</p>
-    {% endif %}
   </div>
 
   {% if publications or collaborators %}

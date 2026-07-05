@@ -177,11 +177,23 @@ def test_people_can_be_filtered_by_approved_discipline(client, viewer, person):
 @pytest.mark.django_db
 def test_person_detail_renders_compact_orcid_suggestion(client, viewer, person):
     _candidate(person, label="Environmental Science")
+    manual_term = ExpertiseTerm.objects.create(
+        term="Social-ecological systems",
+        classification_level=ExpertiseLevel.DISCIPLINE,
+    )
+    PersonDiscipline.objects.create(
+        person=person,
+        term=manual_term,
+        assignment_method=AssignmentMethod.MANUAL,
+        source="manual",
+    )
     client.force_login(viewer)
 
     response = client.get(reverse("core:person_detail", kwargs={"pk": person.pk}))
 
     assert response.status_code == 200
-    assert b"Suggested from ORCID works" in response.content
+    assert b"OpenAlex discipline" in response.content
     assert b"Environmental Science" in response.content
+    assert b"Manual discipline" in response.content
+    assert b"Social-ecological systems" in response.content
     assert b"Why these results?" not in response.content
