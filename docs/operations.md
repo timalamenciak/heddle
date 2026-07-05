@@ -34,3 +34,10 @@ Raw CSV uploads are deleted immediately after successful application. Define
 deployment-specific retention periods for failed/unapplied imports, cached
 external records, exports, audit events, backups, and dormant accounts based on
 the applicable consent and institutional policies.
+
+## Research discipline inference
+
+OpenAlex requests require `OPENALEX_API_KEY`. See
+`docs/workflows/discipline_workflow.md` for the review workflow and the
+`infer_disciplines` batch command. Inference creates reviewable candidates only; it
+does not accept or replace discipline data.

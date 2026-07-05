@@ -8,7 +8,7 @@ from datetime import timedelta
 from django.utils import timezone
 
 from core.identifiers import validate_orcid
-from core.models import ORCIDProfile, Organization, Person, Publication
+from core.models import Organization, Person, Publication
 
 from .models import IssueStatus, MetadataCheck, MetadataIssue
 
@@ -87,23 +87,6 @@ def _stale_days(mc: MetadataCheck) -> int:
 # ---------------------------------------------------------------------------
 
 
-def check_person_missing_orcid(person: Person) -> None:
-    mc = _get_check("person_missing_orcid")
-    if not mc:
-        return
-    if not person.orcid:
-        _open_issue(
-            mc,
-            person=person,
-            detail="No ORCID iD has been recorded for this person.",
-            suggested_fix=(
-                "Ask the person for their ORCID iD at orcid.org and enter it in the ORCID field."
-            ),
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
 def check_person_invalid_orcid(person: Person) -> None:
     mc = _get_check("person_invalid_orcid")
     if not mc:
@@ -116,116 +99,6 @@ def check_person_invalid_orcid(person: Person) -> None:
             suggested_fix=(
                 "Correct the ORCID value to use the standard format, e.g. 0000-0001-2345-6789."
             ),
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_missing_email(person: Person) -> None:
-    mc = _get_check("person_missing_email")
-    if not mc:
-        return
-    if not person.email:
-        _open_issue(
-            mc,
-            person=person,
-            detail="No email address is on file for this person.",
-            suggested_fix="Add an email address if available.",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_missing_country(person: Person) -> None:
-    mc = _get_check("person_missing_country")
-    if not mc:
-        return
-    if not person.country:
-        _open_issue(
-            mc,
-            person=person,
-            detail="Country of affiliation is not recorded.",
-            suggested_fix="Enter the ISO 3166-1 alpha-2 country code (e.g. CA, US, GB).",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_missing_continent(person: Person) -> None:
-    mc = _get_check("person_missing_continent")
-    if not mc:
-        return
-    if person.country and not person.continent:
-        _open_issue(
-            mc,
-            person=person,
-            detail=f"Country '{person.country}' is set but no continent has been derived.",
-            suggested_fix="Select the continent from the edit form.",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_missing_org(person: Person) -> None:
-    mc = _get_check("person_missing_org")
-    if not mc:
-        return
-    if not person.affiliations.exists():
-        _open_issue(
-            mc,
-            person=person,
-            detail="No organizational affiliation is recorded for this person.",
-            suggested_fix="Link this person to an organization using the affiliation field.",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_no_expertise(person: Person) -> None:
-    mc = _get_check("person_no_expertise")
-    if not mc:
-        return
-    if not person.expertise.exists():
-        _open_issue(
-            mc,
-            person=person,
-            detail="No expertise terms have been tagged for this person.",
-            suggested_fix="Add relevant expertise terms via the Django admin.",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_no_consent(person: Person) -> None:
-    mc = _get_check("person_no_consent")
-    if not mc:
-        return
-    if not person.consent_contact:
-        _open_issue(
-            mc,
-            person=person,
-            detail="Consent to contact has not been recorded as given.",
-            suggested_fix="Record consent status after confirming with the person directly.",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_stale_profile(person: Person) -> None:
-    mc = _get_check("person_stale_profile")
-    if not mc:
-        return
-    threshold = _stale_days(mc)
-    cutoff = timezone.now() - timedelta(days=threshold)
-    if person.updated_at < cutoff:
-        delta = (timezone.now() - person.updated_at).days
-        _open_issue(
-            mc,
-            person=person,
-            detail=(
-                f"This record has not been updated in {delta} days (threshold: {threshold} days)."
-            ),
-            suggested_fix="Review and re-verify the person's details, then save the record.",
         )
     else:
         _close_issue(mc, person=person)
@@ -271,75 +144,6 @@ def check_person_dup_name(person: Person) -> None:
             suggested_fix=(
                 "Add an ORCID to distinguish records, or merge duplicates"
                 " if they are the same person."
-            ),
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-# ---------------------------------------------------------------------------
-# ORCID sync checks
-# ---------------------------------------------------------------------------
-
-
-def check_person_orcid_sync_stale(person: Person) -> None:
-    mc = _get_check("person_orcid_sync_stale")
-    if not mc:
-        return
-    if not person.orcid:
-        _close_issue(mc, person=person)
-        return
-    profile = ORCIDProfile.objects.filter(person=person).first()
-    if profile is None:
-        _open_issue(
-            mc,
-            person=person,
-            detail="This person has an ORCID iD but it has never been synced.",
-            suggested_fix=("Click 'Sync ORCID' on the person's page or run manage.py sync_orcid."),
-        )
-        return
-    threshold = _stale_days(mc)
-    cutoff = timezone.now() - timedelta(days=threshold)
-    if profile.fetched_at < cutoff:
-        delta = (timezone.now() - profile.fetched_at).days
-        _open_issue(
-            mc,
-            person=person,
-            detail=(
-                f"ORCID record was last synced {delta} days ago (threshold: {threshold} days)."
-            ),
-            suggested_fix="Re-sync via the person's page or run manage.py sync_orcid.",
-        )
-    else:
-        _close_issue(mc, person=person)
-
-
-def check_person_orcid_name_divergence(person: Person) -> None:
-    mc = _get_check("person_orcid_name_divergence")
-    if not mc:
-        return
-    profile = ORCIDProfile.objects.filter(person=person).first()
-    if profile is None:
-        _close_issue(mc, person=person)
-        return
-    given_diff = profile.given_name_remote and (
-        profile.given_name_remote.strip().lower() != person.given_name.strip().lower()
-    )
-    family_diff = profile.family_name_remote and (
-        profile.family_name_remote.strip().lower() != person.family_name.strip().lower()
-    )
-    if given_diff or family_diff:
-        remote_name = f"{profile.given_name_remote} {profile.family_name_remote}".strip()
-        _open_issue(
-            mc,
-            person=person,
-            detail=(
-                f"ORCID public record shows name '{remote_name}',"
-                f" but stored name is '{person.full_name}'."
-            ),
-            suggested_fix=(
-                "Check the pending suggestions for this person"
-                " and accept or reject the name update."
             ),
         )
     else:
@@ -472,19 +276,9 @@ def check_org_stale(org: Organization) -> None:
 # ---------------------------------------------------------------------------
 
 PERSON_CHECKS = [
-    check_person_missing_orcid,
     check_person_invalid_orcid,
-    check_person_missing_email,
-    check_person_missing_country,
-    check_person_missing_continent,
-    check_person_missing_org,
-    check_person_no_expertise,
-    check_person_no_consent,
-    check_person_stale_profile,
     check_person_dup_email,
     check_person_dup_name,
-    check_person_orcid_sync_stale,
-    check_person_orcid_name_divergence,
 ]
 
 ORG_CHECKS = [

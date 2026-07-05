@@ -154,7 +154,7 @@ def build_kgx_export(
                 "category": "biolink:Person",
                 "name": "Anonymous" if is_anon else p.full_name,
                 "orcid": "" if is_anon else (p.orcid or ""),
-                "country": "" if is_anon else (p.country or ""),
+                "country": "" if is_anon else p.institution_country,
                 "year": "",
                 "knowledge_source": _SOURCE,
             }

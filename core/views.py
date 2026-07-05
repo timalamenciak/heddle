@@ -3,20 +3,34 @@ import logging
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
 from django.core.paginator import Paginator
+from django.db import transaction
 from django.db.models import Q
+from django.http import HttpResponseForbidden
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
 from django.views import View
 from django.views.generic import DetailView
 
 from accounts.mixins import RoleRequiredMixin
 from accounts.models import Role
 from audit.services import record_audit
-from metadata.models import MetadataSuggestion, SuggestionStatus
 
+from .discipline_service import expertise_term_for_candidate, run_discipline_inference
 from .forms import OrganizationForm, PersonFilterForm, PersonForm
-from .models import Affiliation, Collaboration, Organization, Person, Publication
+from .models import (
+    Affiliation,
+    AssignmentMethod,
+    CandidateKind,
+    CandidateReviewStatus,
+    Collaboration,
+    DisciplineCandidate,
+    InferenceRunStatus,
+    Organization,
+    Person,
+    PersonDiscipline,
+    Publication,
+)
 from .orcid_service import sync_person_orcid
-from .publication_service import import_orcid_works_for_person
 
 PAGE_SIZE = 25
 _HX_REQUEST_HEADER = "HTTP_HX_REQUEST"
@@ -34,19 +48,23 @@ def _apply_person_filters(qs, form):
             | Q(family_name__icontains=q)
             | Q(email__icontains=q)
             | Q(orcid__icontains=q)
+            | Q(affiliations__organization__name__icontains=q)
+            | Q(affiliations__role__icontains=q)
         )
     if d.get("country"):
-        qs = qs.filter(country__iexact=d["country"])
-    if d.get("continent"):
-        qs = qs.filter(continent=d["continent"])
+        qs = qs.filter(
+            affiliations__is_primary=True,
+            affiliations__organization__country__iexact=d["country"],
+        )
     if d.get("organization"):
-        qs = qs.filter(affiliations__organization=d["organization"])
+        qs = qs.filter(
+            affiliations__is_primary=True,
+            affiliations__organization=d["organization"],
+        )
+    if d.get("discipline"):
+        qs = qs.filter(discipline_assignment__term=d["discipline"])
     if d.get("missing_orcid"):
         qs = qs.filter(orcid__isnull=True)
-    if d.get("consent_contact") is not None:
-        qs = qs.filter(consent_contact=d["consent_contact"])
-    if d.get("metadata_status"):
-        qs = qs.filter(metadata_status=d["metadata_status"])
     return qs.distinct()
 
 
@@ -56,9 +74,8 @@ class PersonListView(LoginRequiredMixin, View):
 
     def get(self, request):
         form = PersonFilterForm(request.GET or None)
-        qs = Person.objects.select_related("verified_by").prefetch_related(
-            "affiliations__organization"
-        )
+        qs = Person.objects.prefetch_related("affiliations__organization")
+        qs = qs.select_related("discipline_assignment__term")
         qs = _apply_person_filters(qs, form)
         paginator = Paginator(qs, PAGE_SIZE)
         page = paginator.get_page(request.GET.get("page", 1))
@@ -77,13 +94,11 @@ class PersonDetailView(LoginRequiredMixin, DetailView):
     def get_queryset(self):
         return Person.objects.prefetch_related(
             "affiliations__organization", "expertise__term"
-        ).select_related("verified_by")
+        ).select_related("verified_by", "discipline_assignment__term")
 
     def get_context_data(self, **kwargs):
         ctx = super().get_context_data(**kwargs)
-        ctx["pending_suggestions"] = MetadataSuggestion.objects.filter(
-            person=self.object, status=SuggestionStatus.OPEN
-        ).order_by("-created_at")
+        ctx.setdefault("form", PersonForm(instance=self.object, user=self.request.user))
         ctx["publications"] = self.object.authorships.select_related("publication").order_by(
             "-publication__year", "publication__title"
         )
@@ -96,8 +111,39 @@ class PersonDetailView(LoginRequiredMixin, DetailView):
             .select_related("person_a")
             .order_by("-publication_count")
         )
-        ctx["has_orcid_works"] = self.object.orcid_works.exists()
+        latest_run = (
+            self.object.discipline_inference_runs.prefetch_related("candidates").first()
+        )
+        candidates = list(latest_run.candidates.all()) if latest_run else []
+        ctx["latest_discipline_run"] = latest_run
+        ctx["proposed_discipline"] = next(
+            (
+                candidate
+                for candidate in candidates
+                if candidate.kind == CandidateKind.DISCIPLINE and candidate.rank == 1
+            ),
+            None,
+        )
+        ctx["can_edit"] = self.request.user.has_min_role(Role.CONTRIBUTOR)
+        ctx["can_refresh_orcid"] = self.request.user.has_min_role(Role.ORGANIZER)
+        ctx["discipline_assignment"] = PersonDiscipline.objects.filter(
+            person=self.object
+        ).select_related("term", "assigned_by", "inference_run").first()
         return ctx
+
+    def post(self, request, pk):
+        if not request.user.has_min_role(Role.CONTRIBUTOR):
+            return HttpResponseForbidden("You do not have permission to edit people.")
+        self.object = get_object_or_404(self.get_queryset(), pk=pk)
+        form = PersonForm(request.POST, instance=self.object, user=request.user)
+        if not form.is_valid():
+            return self.render_to_response(self.get_context_data(form=form))
+        changed_fields = sorted(form.changed_data)
+        person = form.save()
+        _save_profile_relationships(person, form, request.user)
+        record_audit(request, "person.update", person, changes={"fields": changed_fields})
+        messages.success(request, f"{person} updated.")
+        return redirect("core:person_detail", pk=person.pk)
 
 
 class PersonCreateView(RoleRequiredMixin, View):
@@ -113,7 +159,7 @@ class PersonCreateView(RoleRequiredMixin, View):
         if not form.is_valid():
             return render(request, self.template_name, {"form": form, "action": "Create"})
         person = form.save()
-        _handle_org(person, form)
+        _save_profile_relationships(person, form, request.user)
         record_audit(
             request,
             "person.create",
@@ -129,10 +175,8 @@ class PersonEditView(RoleRequiredMixin, View):
     template_name = "core/person_form.html"
 
     def get(self, request, pk):
-        person = get_object_or_404(Person, pk=pk)
-        form = PersonForm(instance=person, user=request.user)
-        ctx = {"form": form, "person": person, "action": "Edit"}
-        return render(request, self.template_name, ctx)
+        get_object_or_404(Person, pk=pk)
+        return redirect("core:person_detail", pk=pk)
 
     def post(self, request, pk):
         person = get_object_or_404(Person, pk=pk)
@@ -143,11 +187,7 @@ class PersonEditView(RoleRequiredMixin, View):
             )
         changed_fields = sorted(form.changed_data)
         person = form.save()
-        # notes_private only saved if admin+ and field present
-        if request.user.has_min_role(Role.ADMIN) and "notes_private" in form.cleaned_data:
-            person.notes_private = form.cleaned_data["notes_private"]
-            person.save(update_fields=["notes_private"])
-        _handle_org(person, form)
+        _save_profile_relationships(person, form, request.user)
         record_audit(
             request,
             "person.update",
@@ -158,71 +198,144 @@ class PersonEditView(RoleRequiredMixin, View):
         return redirect("core:person_detail", pk=person.pk)
 
 
-def _handle_org(person: Person, form: PersonForm) -> None:
-    """Create or update the primary Affiliation from the form org fields."""
+@transaction.atomic
+def _save_profile_relationships(person: Person, form: PersonForm, user) -> None:
+    """Persist the compact profile's primary affiliation and manual discipline."""
     org = form.cleaned_data.get("organization")
-    if not org:
-        return
     role = form.cleaned_data.get("organization_role", "")
-    aff, _ = Affiliation.objects.get_or_create(
-        person=person,
-        organization=org,
-        defaults={"is_primary": True, "role": role, "source": "manual"},
-    )
-    # Demote any other primary affiliations, promote this one
-    Affiliation.objects.filter(person=person, is_primary=True).exclude(pk=aff.pk).update(
-        is_primary=False
-    )
-    if not aff.is_primary or (role and aff.role != role):
-        aff.is_primary = True
-        aff.role = role
-        aff.save()
+    Affiliation.objects.filter(person=person, is_primary=True).update(is_primary=False)
+    if org:
+        affiliation, _ = Affiliation.objects.get_or_create(
+            person=person,
+            organization=org,
+            defaults={"role": role, "source": "manual"},
+        )
+        affiliation.role = role
+        affiliation.is_primary = True
+        if not affiliation.source:
+            affiliation.source = "manual"
+        affiliation.save(update_fields=["role", "is_primary", "source", "updated_at"])
+
+    selected_discipline = form.cleaned_data.get("discipline")
+    assignment = PersonDiscipline.objects.filter(person=person).first()
+    if selected_discipline:
+        PersonDiscipline.objects.update_or_create(
+            person=person,
+            defaults={
+                "term": selected_discipline,
+                "assignment_method": AssignmentMethod.MANUAL,
+                "source": "manual",
+                "confidence_score": None,
+                "inference_run": None,
+                "assigned_by": user,
+                "assigned_at": timezone.now(),
+            },
+        )
+    elif assignment and assignment.assignment_method == AssignmentMethod.MANUAL:
+        assignment.delete()
 
 
-class ORCIDSyncView(RoleRequiredMixin, View):
-    """POST-only: sync ORCID public record for one person. Creates MetadataSuggestions."""
+class DisciplineInferenceView(RoleRequiredMixin, View):
+    """POST-only: calculate reviewable discipline candidates from recent works."""
 
     required_role = Role.ORGANIZER
 
     def post(self, request, pk):
         person = get_object_or_404(Person, pk=pk)
         try:
-            suggestions = sync_person_orcid(person)
-            if suggestions:
-                messages.success(
-                    request,
-                    f"Synced ORCID for {person}. {len(suggestions)} new suggestion(s) created.",
-                )
-            else:
-                messages.success(request, f"Synced ORCID for {person}. No new suggestions.")
+            sync_person_orcid(person, create_suggestions=False)
         except Exception:  # noqa: BLE001
-            logger.exception("ORCID sync failed for person %s", person.pk)
-            messages.error(request, "ORCID sync failed. The error was logged for review.")
+            logger.warning("Automatic ORCID refresh failed for person %s", person.pk)
+            messages.warning(
+                request,
+                "ORCID could not be refreshed, so the existing record was used for inference.",
+            )
+        try:
+            run = run_discipline_inference(person)
+        except Exception:  # noqa: BLE001
+            logger.warning("Discipline inference failed for person %s", person.pk)
+            messages.error(
+                request,
+                "Research-area inference failed. The safe error summary is shown below.",
+            )
         else:
             record_audit(
                 request,
-                "person.orcid_sync",
+                "person.discipline.infer",
                 person,
-                changes={"suggestions_created": len(suggestions)},
+                changes={
+                    "run_id": str(run.pk),
+                    "status": run.status,
+                    "works_retrieved": run.works_retrieved,
+                    "works_used": run.works_used,
+                },
             )
+            if run.status == InferenceRunStatus.COMPLETED:
+                messages.success(
+                    request,
+                    f"ORCID refreshed; suggested a discipline from "
+                    f"{run.works_used} recent works.",
+                )
+            else:
+                messages.warning(
+                    request,
+                    "There was not enough classified publication evidence "
+                    "to recommend a discipline.",
+                )
         return redirect("core:person_detail", pk=person.pk)
 
 
-class ImportORCIDPublicationsView(RoleRequiredMixin, View):
-    """POST-only: import ORCIDWork records as Publications for one person."""
-
+class DisciplineCandidateAcceptView(RoleRequiredMixin, View):
     required_role = Role.ORGANIZER
 
     def post(self, request, pk):
-        person = get_object_or_404(Person, pk=pk)
-        counts = import_orcid_works_for_person(person)
-        record_audit(request, "person.publications_import", person, changes={"counts": counts})
-        messages.success(
-            request,
-            f"Imported publications for {person}: "
-            f"{counts['created']} new, {counts['merged']} merged, "
-            f"{counts['authors_linked']} authorships linked.",
+        candidate = get_object_or_404(
+            DisciplineCandidate.objects.select_related("inference_run__person"),
+            pk=pk,
+            kind=CandidateKind.DISCIPLINE,
+            rank=1,
+            review_status=CandidateReviewStatus.UNREVIEWED,
         )
+        person = candidate.inference_run.person
+        if candidate.inference_run.status != InferenceRunStatus.COMPLETED:
+            messages.error(request, "This inference does not contain enough evidence to accept.")
+            return redirect("core:person_detail", pk=person.pk)
+
+        current = PersonDiscipline.objects.filter(person=person).first()
+        replacing_manual = current and current.assignment_method == AssignmentMethod.MANUAL
+        if replacing_manual and request.POST.get("replace_manual") != "yes":
+            messages.warning(
+                request,
+                "The existing manual discipline was preserved. "
+                "Use the explicit replace action if needed.",
+            )
+            return redirect("core:person_detail", pk=person.pk)
+
+        term = expertise_term_for_candidate(candidate)
+        confidence = candidate.evidence.get("confidence", candidate.score)
+        PersonDiscipline.objects.update_or_create(
+            person=person,
+            defaults={
+                "term": term,
+                "assignment_method": AssignmentMethod.INFERENCE,
+                "source": "accepted_openalex_inference",
+                "confidence_score": confidence,
+                "inference_run": candidate.inference_run,
+                "assigned_by": request.user,
+                "assigned_at": timezone.now(),
+            },
+        )
+        candidate.review_status = CandidateReviewStatus.ACCEPTED
+        candidate.reviewed_by = request.user
+        candidate.reviewed_at = timezone.now()
+        candidate.save(update_fields=["review_status", "reviewed_by", "reviewed_at"])
+        record_audit(
+            request,
+            "person.discipline.accept",
+            person,
+            changes={"candidate_id": str(candidate.pk), "term_id": str(term.pk)},
+        )
+        messages.success(request, f"Accepted discipline: {term.term}.")
         return redirect("core:person_detail", pk=person.pk)
 
 

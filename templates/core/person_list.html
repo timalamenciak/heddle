@@ -20,27 +20,23 @@
       hx-target="#person-results"
       hx-push-url="true"
       hx-trigger="submit, change delay:400ms"
-      class="bg-white border border-gray-200 rounded-lg p-4 mb-6 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+      class="bg-white border border-gray-200 rounded-lg p-4 mb-6 grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-5 gap-3">
 
   <div>
     <label class="block text-xs font-medium text-gray-600 mb-1">Search</label>
     {{ form.q.as_widget }}
   </div>
   <div>
-    <label class="block text-xs font-medium text-gray-600 mb-1">Country</label>
+    <label class="block text-xs font-medium text-gray-600 mb-1">Institution country</label>
     {{ form.country.as_widget }}
   </div>
   <div>
-    <label class="block text-xs font-medium text-gray-600 mb-1">Continent</label>
-    {{ form.continent.as_widget }}
-  </div>
-  <div>
-    <label class="block text-xs font-medium text-gray-600 mb-1">Organization</label>
+    <label class="block text-xs font-medium text-gray-600 mb-1">Institution</label>
     {{ form.organization.as_widget }}
   </div>
   <div>
-    <label class="block text-xs font-medium text-gray-600 mb-1">Metadata status</label>
-    {{ form.metadata_status.as_widget }}
+    <label class="block text-xs font-medium text-gray-600 mb-1">Discipline</label>
+    {{ form.discipline.as_widget }}
   </div>
   <div class="flex items-end gap-4">
     <label class="flex items-center gap-2 text-sm text-gray-700">

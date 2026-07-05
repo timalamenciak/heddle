@@ -11,7 +11,21 @@ from metadata.models import IssueStatus, MetadataIssue
 
 
 def _make_person(**kwargs):
-    return Person.objects.create(**kwargs)
+    country = kwargs.pop("country", "")
+    position = kwargs.pop("position", "")
+    person = Person.objects.create(**kwargs)
+    if country or position:
+        organization = Organization.objects.create(
+            name=f"Institution {person.pk}",
+            country=country,
+        )
+        Affiliation.objects.create(
+            person=person,
+            organization=organization,
+            role=position,
+            is_primary=True,
+        )
+    return person
 
 
 def _make_event():
@@ -31,7 +45,7 @@ class TestApplySegmentFilters:
         _make_person(given_name="DE", family_name="Two", country="DE")
         result = apply_segment_filters({"countries": ["CA"]})
         assert result.count() == 1
-        assert result.first().country == "CA"
+        assert result.first().institution_country == "CA"
 
     def test_country_filter_or_within_list(self):
         _make_person(given_name="A", family_name="X", country="CA")
@@ -39,12 +53,6 @@ class TestApplySegmentFilters:
         _make_person(given_name="C", family_name="Z", country="DE")
         result = apply_segment_filters({"countries": ["CA", "US"]})
         assert result.count() == 2
-
-    def test_continent_filter(self):
-        _make_person(given_name="E", family_name="One", continent="Europe")
-        _make_person(given_name="A", family_name="Two", continent="Asia")
-        result = apply_segment_filters({"continents": ["Europe"]})
-        assert result.count() == 1
 
     def test_org_type_filter(self):
         uni = Organization.objects.create(name="State Uni", org_type="university")
@@ -143,7 +151,11 @@ class TestApplySegmentFilters:
         assert p_none.pk not in pks
 
     def test_free_text_filter(self):
-        _make_person(given_name="Restoration", family_name="Expert", notes="works on ecosystems")
+        _make_person(
+            given_name="Restoration",
+            family_name="Expert",
+            position="Ecosystem scientist",
+        )
         _make_person(given_name="Other", family_name="Person")
         result = apply_segment_filters({"free_text": "ecosystem"})
         assert result.count() == 1
@@ -154,7 +166,7 @@ class TestApplySegmentFilters:
         _make_person(given_name="E", family_name="F", country="US", consent_contact=True)
         result = apply_segment_filters({"countries": ["CA"], "consent_contact": True})
         assert result.count() == 1
-        assert result.first().country == "CA"
+        assert result.first().institution_country == "CA"
         assert result.first().consent_contact is True
 
 

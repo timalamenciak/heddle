@@ -30,6 +30,81 @@ docker compose exec web python manage.py createsuperuser
 Open `http://127.0.0.1:8000/`. The development Compose file binds the web and
 database ports to localhost only.
 
+## Add Heddle to an existing Compose stack
+
+If the stack already runs PostgreSQL, add only the Heddle service. The example
+below assumes that the PostgreSQL service is named `postgres` and that this
+repository is in `./heddle` relative to the existing `docker-compose.yml`.
+Replace those names to match the stack. Do not use `localhost` as the database
+host: inside the Heddle container, use the PostgreSQL Compose service name.
+
+First, create a dedicated role and database in the existing PostgreSQL
+instance. Adding `POSTGRES_DB` or `POSTGRES_USER` to an existing service does
+not initialize them when its data volume already exists.
+
+```bash
+docker compose exec postgres psql -U postgres -d postgres
+```
+
+Then run the following SQL, substituting a strong, URL-safe password and the
+stack's PostgreSQL administrator if it is not `postgres`:
+
+```sql
+CREATE ROLE heddle LOGIN PASSWORD 'replace-with-a-strong-url-safe-password';
+CREATE DATABASE heddle OWNER heddle;
+```
+
+Create a `heddle.env` file beside the existing Compose file. Keep it out of
+version control.
+
+```dotenv
+DJANGO_SETTINGS_MODULE=config.settings.production
+SECRET_KEY=replace-with-at-least-50-random-characters
+DATABASE_URL=postgresql://heddle:replace-with-the-same-password@postgres:5432/heddle
+ALLOWED_HOSTS=heddle.example.org
+CSRF_TRUSTED_ORIGINS=https://heddle.example.org
+USE_SECURE_PROXY_SSL_HEADER=True
+```
+
+Add this service to the existing `services` mapping; leave the existing
+PostgreSQL service unchanged:
+
+```yaml
+services:
+  # postgres: ...  # existing service
+
+  heddle:
+    build:
+      context: ./heddle
+    restart: unless-stopped
+    init: true
+    env_file:
+      - ./heddle.env
+    expose:
+      - "8000"
+    depends_on:
+      - postgres
+    security_opt:
+      - no-new-privileges:true
+```
+
+Services in one Compose file share its default network, so Heddle can resolve
+`postgres` without publishing the database port. If the stack uses explicit
+networks, attach both services to the same private network. Point the stack's
+TLS-terminating reverse proxy at `heddle:8000` and ensure it sends
+`X-Forwarded-Proto`. For local-only testing without a proxy, replace `expose`
+with `ports: ["127.0.0.1:18484:8000"]`, use the development settings, and set
+the host/origin values accordingly.
+
+Build the image, apply migrations, start Heddle, and create its first admin:
+
+```bash
+docker compose build heddle
+docker compose run --rm heddle python manage.py migrate
+docker compose up -d heddle
+docker compose exec heddle python manage.py createsuperuser
+```
+
 ## Local development
 
 Heddle supports Python 3.12 and PostgreSQL 16. Tests use SQLite for speed.
@@ -52,9 +127,9 @@ intent lives in `requirements.in` and `requirements-dev.in`; the corresponding
 1. Create users and assign the least-privileged role needed.
 2. Import a bounded UTF-8 or BOM-marked UTF-16 CSV and review its dry-run diff.
 3. Apply the import; raw uploaded PII is erased after a successful apply.
-4. Run metadata checks and review issues or external-data suggestions.
-5. Build an event segment and export a consent-filtered invite list.
-6. Export validated KGX or badge-tool input for downstream research tools.
+4. Maintain a compact person profile: name, position, institution, email, and ORCID.
+5. Refresh an ORCID to see a one-step discipline suggestion when useful.
+6. Build an event segment and export a consent-filtered invite list or validated KGX data.
 
 See `docs/workflows/` for detailed examples.
 Front-end asset provenance and rebuild instructions are in

@@ -2,23 +2,26 @@
 
 import pytest
 from django.urls import reverse
+from django.utils import timezone
 
 from core.models import Person
-from metadata.checks import check_person_missing_orcid
+from metadata.checks import check_person_invalid_orcid
 from metadata.models import IssueStatus, MetadataIssue
 
 
 @pytest.fixture
 def person_with_issue(db):
-    person = Person.objects.create(given_name="Ada", family_name="Lovelace")
-    check_person_missing_orcid(person)
+    person = Person.objects.create(given_name="Ada", family_name="Lovelace", orcid="invalid")
+    check_person_invalid_orcid(person)
+    Person.objects.filter(pk=person.pk).update(metadata_last_checked_at=timezone.now())
+    person.refresh_from_db()
     return person
 
 
 @pytest.fixture
 def open_issue(person_with_issue):
     return MetadataIssue.objects.get(
-        person=person_with_issue, metadata_check__code="person_missing_orcid"
+        person=person_with_issue, metadata_check__code="person_invalid_orcid"
     )
 
 
@@ -52,8 +55,8 @@ class TestRunChecksView:
         response = client.post(reverse("metadata:run_checks"))
         assert response.status_code == 403
 
-    def test_creates_issues_for_incomplete_records(self, client, contributor):
-        person = Person.objects.create(given_name="No", family_name="Orcid")
+    def test_creates_issues_for_invalid_identity_data(self, client, contributor):
+        person = Person.objects.create(given_name="Bad", family_name="Orcid", orcid="invalid")
         client.force_login(contributor)
         response = client.post(reverse("metadata:run_checks"))
         assert response.status_code == 302
@@ -113,33 +116,3 @@ class TestIssueIgnoreView:
         assert open_issue.status == IssueStatus.IGNORED
         assert open_issue.ignore_reason == "not applicable"
         assert open_issue.ignored_by == contributor
-
-
-@pytest.mark.django_db
-class TestPersonIssuesPanelView:
-    def test_requires_login(self, client, person_with_issue):
-        response = client.get(
-            reverse("metadata:person_issues", kwargs={"pk": person_with_issue.pk})
-        )
-        assert response.status_code == 302
-
-    def test_viewer_can_access(self, client, viewer, person_with_issue):
-        client.force_login(viewer)
-        response = client.get(
-            reverse("metadata:person_issues", kwargs={"pk": person_with_issue.pk})
-        )
-        assert response.status_code == 200
-
-    def test_shows_open_issues(self, client, viewer, person_with_issue):
-        client.force_login(viewer)
-        response = client.get(
-            reverse("metadata:person_issues", kwargs={"pk": person_with_issue.pk})
-        )
-        assert b"Missing ORCID" in response.content
-
-    def test_shows_quality_score(self, client, viewer, person_with_issue):
-        client.force_login(viewer)
-        response = client.get(
-            reverse("metadata:person_issues", kwargs={"pk": person_with_issue.pk})
-        )
-        assert b"85" in response.content  # 100 - 15 = 85

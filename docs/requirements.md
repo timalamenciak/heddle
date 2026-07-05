@@ -14,6 +14,8 @@ maps to implementation and automated evidence.
 | HED-PROV-01 | Sensitive writes and exports retain actor, time, peer IP, object, and non-secret change metadata. | `audit/services.py`, audited views | audit and workflow tests |
 | HED-EXT-01 | External findings never overwrite records without an organizer accepting a supported suggestion. | `enrichment/services.py`, `metadata/views.py` | `metadata/tests/test_suggestions.py`, `enrichment/tests/` |
 | HED-NET-01 | Outbound application HTTP is HTTPS-only, host-allowlisted, timed out, and size-bounded. | `enrichment/adapters/http.py` | `enrichment/tests/test_http.py` |
+| HED-DISC-01 | Discipline inference uses an immutable evidence snapshot from at most ten recent works and exposes its scoring breakdown. | `core/discipline_service.py`, `DisciplineInferenceRun`, `DisciplineCandidate` | `core/tests/test_discipline_service.py` |
+| HED-DISC-02 | Inferred disciplines and core areas never become authoritative without an Organizer action, and manual assignments are not silently replaced. | discipline review views, `PersonDiscipline`, `PersonExpertise` | `core/tests/test_discipline_views.py` |
 | HED-EXPORT-01 | KGX exports validate against the checked-in schema and identify the Heddle version. | `graph/validators.py`, `graph/schema/`, exporters | `graph/tests/test_validators.py`, `test_kgx.py` |
 | HED-OPS-01 | Production fails closed on weak secrets or empty host allowlists and passes Django deployment checks. | `config/settings/production.py` | CI deployment-check step |
 

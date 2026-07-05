@@ -15,7 +15,7 @@ from .services import apply_segment_filters, build_invite_zip, get_match_reasons
 def _build_filters_from_post(post) -> dict:
     """Build a filter dict directly from POST data (used for live preview)."""
     filters: dict = {}
-    for key in ("countries", "continents", "org_types", "expertise_term_ids", "metadata_status"):
+    for key in ("countries", "org_types", "expertise_term_ids"):
         if vals := [v for v in post.getlist(key) if v]:
             filters[key] = vals
     if ft := post.get("free_text", "").strip():

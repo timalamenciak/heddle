@@ -5,14 +5,23 @@ import zipfile
 
 import pytest
 
-from core.models import Person
+from core.models import Affiliation, Organization, Person
 from events.models import SavedSegment
 from events.services import build_invite_zip, export_invite_list
 from metadata.models import IssueStatus, MetadataCheck, MetadataIssue
 
 
 def _make_person(**kwargs):
-    return Person.objects.create(**kwargs)
+    country = kwargs.pop("country", "")
+    person = Person.objects.create(**kwargs)
+    if country:
+        organization = Organization.objects.create(
+            name=f"Institution {person.pk}", country=country
+        )
+        Affiliation.objects.create(
+            person=person, organization=organization, is_primary=True
+        )
+    return person
 
 
 def _make_segment(filters=None):
@@ -104,15 +113,15 @@ class TestExportInviteList:
             given_name="European",
             family_name="Person",
             consent_contact=True,
-            continent="Europe",
+            country="DE",
         )
         _make_person(
             given_name="Asian",
             family_name="Person",
             consent_contact=True,
-            continent="Asia",
+            country="JP",
         )
-        seg = _make_segment(filters={"continents": ["Europe"]})
+        seg = _make_segment(filters={"countries": ["DE"]})
         invite_csv, _ = export_invite_list(seg)
         assert "European" in invite_csv
         assert "Asian" not in invite_csv

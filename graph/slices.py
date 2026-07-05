@@ -7,6 +7,7 @@ from uuid import UUID
 
 from core.models import Affiliation, Authorship, Collaboration, Organization, Person, Publication
 from events.models import Event, Participation, SavedSegment
+from events.services import apply_segment_filters
 
 from .exporters.kgx import KGXExport, build_kgx_export
 
@@ -93,10 +94,7 @@ def event_kgx_export(event_pk: UUID, *, generated_by: str = "system") -> KGXExpo
 def segment_kgx_export(segment_pk: UUID, *, generated_by: str = "system") -> KGXExport:
     segment = SavedSegment.objects.get(pk=segment_pk)
     filters = segment.filters or {}
-    qs = Person.objects.all()
-    for key in ("country", "continent", "metadata_status"):
-        if val := filters.get(key):
-            qs = qs.filter(**{key: val})
+    qs = apply_segment_filters(filters)
     people = list(qs)
     person_pks = {p.pk for p in people}
     related = _gather_for_people(person_pks)

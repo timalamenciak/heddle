@@ -2,7 +2,13 @@ from django import forms
 from django.core.exceptions import ValidationError
 
 from .identifiers import normalize_orcid
-from .models import MetadataStatus, Organization, Person
+from .models import (
+    ExpertiseLevel,
+    ExpertiseTerm,
+    Organization,
+    Person,
+    PersonDiscipline,
+)
 
 
 class PersonForm(forms.ModelForm):
@@ -12,9 +18,16 @@ class PersonForm(forms.ModelForm):
         help_text="Primary organization",
     )
     organization_role = forms.CharField(
+        label="Position",
         max_length=150,
         required=False,
-        help_text="Role at primary organization (e.g. Researcher, PI)",
+        help_text="Position at the primary institution",
+    )
+    discipline = forms.ModelChoiceField(
+        queryset=ExpertiseTerm.objects.none(),
+        required=False,
+        empty_label="No manual discipline",
+        help_text="Optional manual override. ORCID suggestions appear on the person page.",
     )
 
     class Meta:
@@ -24,36 +37,17 @@ class PersonForm(forms.ModelForm):
             "family_name",
             "email",
             "orcid",
-            "country",
-            "continent",
-            "website",
-            "notes",
-            "consent_contact",
-            "consent_public_profile",
-            "metadata_status",
-            "source",
         ]
-        widgets = {
-            "notes": forms.Textarea(attrs={"rows": 3}),
-            "country": forms.TextInput(attrs={"placeholder": "CA", "maxlength": 2}),
-        }
         help_texts = {
-            "country": "ISO 3166-1 alpha-2 code (e.g. CA, US, GB)",
             "orcid": "Format: 0000-0000-0000-000X",
         }
 
     def __init__(self, *args, user=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.user = user
-        # notes_private only visible to Admin+
-        if user and user.has_min_role("admin"):
-            self.fields["notes_private"] = forms.CharField(
-                label="Notes (private)",
-                widget=forms.Textarea(attrs={"rows": 3}),
-                required=False,
-                help_text="Admin-only. Never exported.",
-                initial=self.instance.notes_private if self.instance.pk else "",
-            )
+        self.fields["discipline"].queryset = ExpertiseTerm.objects.filter(
+            classification_level=ExpertiseLevel.DISCIPLINE
+        ).order_by("term")
         # Pre-populate org fields from existing primary affiliation
         if self.instance.pk:
             primary_org = self.instance.primary_organization
@@ -62,6 +56,10 @@ class PersonForm(forms.ModelForm):
                 aff = self.instance.affiliations.filter(organization=primary_org).first()
                 if aff:
                     self.fields["organization_role"].initial = aff.role
+            try:
+                self.fields["discipline"].initial = self.instance.discipline_assignment.term_id
+            except PersonDiscipline.DoesNotExist:
+                pass
 
     def clean_orcid(self):
         value = self.cleaned_data.get("orcid")
@@ -99,47 +97,24 @@ class PersonFilterForm(forms.Form):
     q = forms.CharField(
         required=False,
         label="Search",
-        widget=forms.TextInput(attrs={"placeholder": "Name, email, ORCID…"}),
+        widget=forms.TextInput(attrs={"placeholder": "Name, institution, email, ORCID…"}),
     )
     country = forms.CharField(
         required=False,
         max_length=2,
+        label="Institution country",
         widget=forms.TextInput(attrs={"placeholder": "CA", "maxlength": 2}),
-    )
-    continent = forms.ChoiceField(
-        required=False,
-        choices=[("", "Any continent")]
-        + list(
-            (c, c)
-            for c in [
-                "Africa",
-                "Antarctica",
-                "Asia",
-                "Europe",
-                "North America",
-                "Oceania",
-                "South America",
-            ]
-        ),
     )
     organization = forms.ModelChoiceField(
         queryset=Organization.objects.order_by("name"),
         required=False,
         empty_label="Any organization",
     )
+    discipline = forms.ModelChoiceField(
+        queryset=ExpertiseTerm.objects.filter(
+            classification_level=ExpertiseLevel.DISCIPLINE
+        ).order_by("term"),
+        required=False,
+        empty_label="Any discipline",
+    )
     missing_orcid = forms.BooleanField(required=False, label="Missing ORCID")
-    consent_contact = forms.NullBooleanField(
-        required=False,
-        label="Consent to contact",
-        widget=forms.Select(
-            choices=[
-                ("", "Any"),
-                (True, "Yes"),
-                (False, "No"),
-            ]
-        ),
-    )
-    metadata_status = forms.ChoiceField(
-        required=False,
-        choices=[("", "Any status")] + list(MetadataStatus.choices),
-    )

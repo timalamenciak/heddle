@@ -174,12 +174,12 @@ class TestBuildBadgeExport:
         assert rows == []
         assert manifest["included"] == 0
 
-    def test_quality_score_column_present(self):
+    def test_person_review_fields_are_not_exported(self):
         p = _person(consent_public_profile=True)
         event = _event()
         _participate(p, event)
 
-        csv_data, _ = build_badge_export(event, include_quality_score=True)
+        csv_data, _ = build_badge_export(event)
         rows = _parse_csv(csv_data)
-        # Score is a number string (possibly "100" for no issues)
-        assert rows[0]["metadata_quality_score"] != ""
+        assert "metadata_quality_score" not in rows[0]
+        assert "metadata_status" not in rows[0]

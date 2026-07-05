@@ -13,7 +13,6 @@ from datetime import UTC, datetime
 
 from config.version import __version__
 from events.models import Event, Participation
-from metadata.services import compute_person_quality
 
 from .kgx import _esc, node_id_person
 
@@ -30,8 +29,6 @@ BADGE_FIELDNAMES = [
     "participation_status",
     "consent_public_profile",
     "qr_target_url",
-    "metadata_quality_score",
-    "metadata_status",
 ]
 
 
@@ -39,7 +36,6 @@ def build_badge_export(
     event: Event,
     *,
     generated_by: str = "system",
-    include_quality_score: bool = True,
 ) -> tuple[str, dict]:
     """
     Return (badge_csv_string, manifest_dict) for one event.
@@ -77,11 +73,6 @@ def build_badge_export(
             continue
 
         org = person.primary_organization
-        quality_score = ""
-        if include_quality_score:
-            score, _ = compute_person_quality(person)
-            quality_score = str(score)
-
         writer.writerow(
             {
                 "person_id": _esc(node_id_person(person)),
@@ -89,15 +80,13 @@ def build_badge_export(
                 "public_label": "",  # TODO(phase-N): add credential/title field to Person
                 "orcid": _esc(person.orcid or ""),
                 "organization": _esc(str(org) if org else ""),
-                "country": _esc(person.country or ""),
+                "country": _esc(person.institution_country),
                 "event_code": _esc(str(event.pk)[:8]),
                 "event_name": _esc(event.name),
                 "participation_role": _esc(part.role),
                 "participation_status": _esc(part.status),
                 "consent_public_profile": "true",
                 "qr_target_url": "",
-                "metadata_quality_score": _esc(quality_score),
-                "metadata_status": _esc(person.metadata_status),
             }
         )
         included += 1

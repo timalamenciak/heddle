@@ -182,17 +182,31 @@ class TestApplyImport:
         assert p.family_name == "Lovelace"
 
     def test_full_country_name_normalized_to_alpha2(self, session):
-        rows = [{"given_name": "Ada", "family_name": "Lovelace", "country": "Canada"}]
+        rows = [
+            {
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+                "organization": "McGill University",
+                "country": "Canada",
+            }
+        ]
         counts = apply_import(rows, "test", session)
         assert counts["created"] == 1
         p = Person.objects.get()
-        assert p.country == "CA"
+        assert p.institution_country == "CA"
 
     def test_usa_full_name_normalized(self, session):
-        rows = [{"given_name": "Grace", "family_name": "Hopper", "country": "United States"}]
+        rows = [
+            {
+                "given_name": "Grace",
+                "family_name": "Hopper",
+                "organization": "Yale University",
+                "country": "United States",
+            }
+        ]
         apply_import(rows, "test", session)
         p = Person.objects.get()
-        assert p.country == "US"
+        assert p.institution_country == "US"
 
     def test_unrecognized_country_blanked(self, session):
         rows = [{"given_name": "Ada", "family_name": "Lovelace", "country": "Narnia"}]

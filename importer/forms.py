@@ -9,13 +9,9 @@ FIELD_CHOICES = [
     ("family_name", "Family name"),
     ("email", "Email"),
     ("orcid", "ORCID"),
-    ("organization", "Organization"),
-    ("organization_role", "Role at organization"),
-    ("country", "Country (ISO alpha-2 code or common name)"),
-    ("continent", "Continent"),
-    ("website", "Website"),
-    ("notes", "Notes"),
-    ("consent_contact", "Consent to contact"),
+    ("organization", "Institution"),
+    ("organization_role", "Position"),
+    ("country", "Institution country (ISO code or common name)"),
 ]
 
 

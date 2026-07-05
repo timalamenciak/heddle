@@ -38,10 +38,10 @@ def apply_segment_filters(filters: dict[str, Any]) -> QuerySet[Person]:
     qs = Person.objects.all()
 
     if countries := filters.get("countries"):
-        qs = qs.filter(country__in=countries)
-
-    if continents := filters.get("continents"):
-        qs = qs.filter(continent__in=continents)
+        qs = qs.filter(
+            affiliations__is_primary=True,
+            affiliations__organization__country__in=countries,
+        )
 
     if org_types := filters.get("org_types"):
         qs = qs.filter(affiliations__organization__org_type__in=org_types)
@@ -53,8 +53,9 @@ def apply_segment_filters(filters: dict[str, Any]) -> QuerySet[Person]:
         qs = qs.filter(
             Q(given_name__icontains=free_text)
             | Q(family_name__icontains=free_text)
-            | Q(notes__icontains=free_text)
             | Q(email__icontains=free_text)
+            | Q(affiliations__organization__name__icontains=free_text)
+            | Q(affiliations__role__icontains=free_text)
         )
 
     if filters.get("consent_contact"):
@@ -95,9 +96,6 @@ def apply_segment_filters(filters: dict[str, Any]) -> QuerySet[Person]:
         ).values_list("person_id", flat=True)
         qs = qs.exclude(id__in=already_in)
 
-    if statuses := filters.get("metadata_status"):
-        qs = qs.filter(metadata_status__in=statuses)
-
     return qs.distinct()
 
 
@@ -105,11 +103,8 @@ def get_match_reasons(person: Person, filters: dict[str, Any]) -> list[str]:
     """Return human-readable reasons why this person matched the segment."""
     reasons = []
 
-    if filters.get("countries") and person.country:
-        reasons.append(f"Country: {person.country}")
-
-    if filters.get("continents") and person.continent:
-        reasons.append(f"Continent: {person.continent}")
+    if filters.get("countries") and person.institution_country:
+        reasons.append(f"Institution country: {person.institution_country}")
 
     if filters.get("consent_contact") and person.consent_contact:
         reasons.append("Contact consent recorded")
@@ -193,7 +188,7 @@ def export_invite_list(segment: "SavedSegment") -> tuple[str, str]:
             "family_name": person.family_name,
             "email": person.email or "",
             "organization": str(org) if org else "",
-            "country": person.country,
+            "country": person.institution_country,
             "orcid": person.orcid or "",
             "consent_contact": "yes" if person.consent_contact else "no",
             "match_reasons": "; ".join(get_match_reasons(person, segment.filters)),

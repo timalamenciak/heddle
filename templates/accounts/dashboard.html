@@ -7,7 +7,7 @@
   <div>
     <p class="dashboard-hero__eyebrow">EcoWeaver engagement CRM</p>
     <h1>Metadata you can trust.</h1>
-    <p class="text-sm text-gray-500 mt-2">Provenance, participation, and quality at a glance.</p>
+    <p class="text-sm text-gray-500 mt-2">People, institutions, and participation at a glance.</p>
   </div>
   <img class="dashboard-hero__mark" src="{% static 'img/wire-loom.png' %}" alt="">
 </div>
@@ -30,14 +30,14 @@
   </div>
 
   <div class="metric-card bg-white rounded-lg border border-gray-200 p-4 shadow-sm">
-    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Consent</p>
-    <p class="mt-1 text-3xl font-bold text-gray-900">{{ people.consent_contact }}</p>
-    <p class="text-xs text-gray-500 mt-1">can contact · {{ people.consent_public }} public profile</p>
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Institutions</p>
+    <p class="mt-1 text-3xl font-bold text-gray-900">{{ total_organizations }}</p>
+    <p class="text-xs text-gray-500 mt-1">{{ people.with_institution }} people with a primary institution</p>
   </div>
 
   <div class="metric-card bg-white rounded-lg border border-gray-200 p-4 shadow-sm
     {% if issues.critical > 0 %}border-red-300 bg-red-50{% endif %}">
-    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Open issues</p>
+    <p class="text-xs font-medium text-gray-500 uppercase tracking-wide">Data conflicts</p>
     <p class="mt-1 text-3xl font-bold {% if issues.critical > 0 %}text-red-700{% else %}text-gray-900{% endif %}">
       {{ issues.total }}
     </p>
@@ -49,7 +49,7 @@
     </p>
     {% else %}
     <p class="text-xs text-gray-500 mt-1">
-      <a href="{% url 'metadata:dashboard' %}" class="text-indigo-600 hover:underline">View quality dashboard</a>
+      <a href="{% url 'metadata:dashboard' %}" class="text-indigo-600 hover:underline">View conflicts</a>
     </p>
     {% endif %}
   </div>
@@ -65,24 +65,14 @@
 </div>
 
 <!-- Attention row -->
-{% if people.stale_syncs > 0 or possible_dups > 0 or people.needs_review > 0 %}
+{% if possible_dups > 0 %}
 <div class="rounded-lg border border-yellow-200 bg-yellow-50 p-4 mb-6">
   <p class="text-xs font-semibold text-yellow-800 uppercase tracking-wide mb-2">Needs attention</p>
   <div class="flex flex-wrap gap-4 text-sm">
-    {% if people.stale_syncs > 0 %}
-    <span class="text-yellow-700">
-      {{ people.stale_syncs }} ORCID sync{{ people.stale_syncs|pluralize }} stale (&gt;365 days)
-    </span>
-    {% endif %}
     {% if possible_dups > 0 %}
     <span class="text-yellow-700">
       {{ possible_dups }} possible duplicate{{ possible_dups|pluralize }}
       <a href="{% url 'metadata:dashboard' %}" class="underline hover:text-yellow-900">review</a>
-    </span>
-    {% endif %}
-    {% if people.needs_review > 0 %}
-    <span class="text-yellow-700">
-      {{ people.needs_review }} person{{ people.needs_review|pluralize }} need{{ people.needs_review|pluralize:"s," }} review
     </span>
     {% endif %}
   </div>
@@ -148,8 +138,8 @@
       </a>
       <a href="{% url 'metadata:dashboard' %}"
          class="flex flex-col rounded-md border border-gray-200 p-3 hover:border-indigo-400 hover:bg-indigo-50 transition-colors">
-        <span class="text-xs font-medium text-gray-700">Quality dashboard</span>
-        <span class="text-xs text-gray-400 mt-0.5">Open issues &amp; scores</span>
+        <span class="text-xs font-medium text-gray-700">Data conflicts</span>
+        <span class="text-xs text-gray-400 mt-0.5">Identity conflicts requiring attention</span>
       </a>
       <a href="{% url 'events:segment_list' %}"
          class="flex flex-col rounded-md border border-gray-200 p-3 hover:border-indigo-400 hover:bg-indigo-50 transition-colors">

@@ -18,11 +18,6 @@ urlpatterns = [
         name="issue_ignore",
     ),
     path(
-        "metadata/people/<uuid:pk>/issues/",
-        views.PersonIssuesPanelView.as_view(),
-        name="person_issues",
-    ),
-    path(
         "metadata/organizations/<uuid:pk>/issues/",
         views.OrgIssuesPanelView.as_view(),
         name="org_issues",

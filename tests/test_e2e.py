@@ -19,6 +19,7 @@ import pytest
 
 from core.models import Affiliation, Organization, Person
 from events.models import Event, Participation, SavedSegment
+from events.services import apply_segment_filters
 from exporter.services import export_people_csv
 from graph.exporters.badge_csv import build_badge_export
 from graph.slices import event_kgx_export
@@ -81,18 +82,25 @@ def test_full_heddle_workflow():
     # full_name was split correctly
     assert ada.given_name == "Ada"
     assert ada.family_name == "Lovelace"
-    # "Canada" normalised to ISO alpha-2
-    assert ada.country == "CA"
-    # continent auto-derived from country
-    assert ada.continent == "North America"
+    # Country belongs to the primary institution, not the person.
+    assert ada.institution_country == "CA"
+    assert ada.primary_organization.continent == "North America"
 
     # organisation was created and linked via Affiliation
     assert Organization.objects.filter(name="University of Test").exists()
     assert Affiliation.objects.filter(person=ada).exists()
 
     # ── Step 3: Dedup — re-importing same ORCID updates, not creates ──────
-    update_csv = "full_name,country,orcid\nAda Lovelace,DE,0000-0001-2345-6789\n"
-    update_mapping = {"full_name": "full_name", "country": "country", "orcid": "orcid"}
+    update_csv = (
+        "full_name,organization,orcid,email\n"
+        "Ada Lovelace,University of Test,0000-0001-2345-6789,ada-new@test.example\n"
+    )
+    update_mapping = {
+        "full_name": "full_name",
+        "organization": "organization",
+        "orcid": "orcid",
+        "email": "email",
+    }
     update_rows = parse_csv(update_csv, update_mapping)
     update_session = _make_session(update_csv, update_mapping, label="e2e-update")
     update_counts = apply_import(update_rows, "e2e-update", update_session)
@@ -101,7 +109,8 @@ def test_full_heddle_workflow():
     assert update_counts["created"] == 0
     assert Person.objects.count() == 2, "No new person created on dedup"
     ada.refresh_from_db()
-    assert ada.country == "DE", "Country should have been updated"
+    assert ada.email == "ada-new@test.example"
+    assert ada.institution_country == "CA"
 
     # ── Step 4: Metadata checks run without crashing ──────────────────────
     # (No checks may be seeded in the test DB; this just confirms no exceptions)
@@ -165,7 +174,7 @@ def test_full_heddle_workflow():
     danger = Person.objects.create(given_name="=DANGER", family_name="Formula")
     roster = export_people_csv(
         Person.objects.all(),
-        columns=["given_name", "family_name", "orcid", "country"],
+        columns=["given_name", "family_name", "orcid", "institution_country"],
     )
     # Unescaped formula must not start any cell (would appear after \r\n or comma)
     assert "\r\n=DANGER" not in roster, "Raw formula must not start a row cell"
@@ -178,12 +187,12 @@ def test_full_heddle_workflow():
     assert "email" not in public_cols
 
     # ── Step 9: Segment filter matches by country ──────────────────────────
-    # ada.country == "DE" after the update step
+    # Country filtering follows the primary institution.
     segment = SavedSegment.objects.create(
-        name="DE researchers",
-        filters={"country": "DE"},
+        name="CA researchers",
+        filters={"countries": ["CA"]},
     )
-    matched = Person.objects.filter(**segment.filters)
-    assert matched.filter(pk=ada.pk).exists(), "Ada (DE) should match the segment"
+    matched = apply_segment_filters(segment.filters)
+    assert matched.filter(pk=ada.pk).exists(), "Ada (CA institution) should match the segment"
     assert not matched.filter(pk=grace.pk).exists(), "Grace (US) should not match"
     assert not matched.filter(pk=danger.pk).exists(), "Danger (no country) should not match"

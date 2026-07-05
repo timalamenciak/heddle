@@ -1,7 +1,7 @@
 import pytest
 from django.urls import reverse
 
-from core.models import Organization, Person
+from core.models import Affiliation, Organization, Person
 
 
 @pytest.fixture
@@ -32,13 +32,16 @@ class TestPersonListView:
         assert b"Ada" in response.content
 
     def test_filter_by_country(self, client, viewer):
-        Person.objects.create(given_name="Canadian", family_name="Researcher", country="CA")
-        Person.objects.create(given_name="American", family_name="Researcher2", country="US")
+        canadian = Person.objects.create(given_name="Canadian", family_name="Researcher")
+        american = Person.objects.create(given_name="American", family_name="Researcher2")
+        ca_org = Organization.objects.create(name="Canadian University", country="CA")
+        us_org = Organization.objects.create(name="American University", country="US")
+        Affiliation.objects.create(person=canadian, organization=ca_org, is_primary=True)
+        Affiliation.objects.create(person=american, organization=us_org, is_primary=True)
         client.force_login(viewer)
         response = client.get(reverse("core:person_list"), {"country": "CA"})
         assert response.status_code == 200
-        assert b"Canadian" in response.content
-        assert b"American" not in response.content
+        assert list(response.context["page"].object_list) == [canadian]
 
     def test_htmx_returns_partial(self, client, viewer, person):
         client.force_login(viewer)
@@ -67,6 +70,14 @@ class TestPersonDetailView:
         assert response.status_code == 200
         assert b"Ada" in response.content
 
+    def test_shows_email_to_authenticated_user(self, client, viewer, person):
+        client.force_login(viewer)
+
+        response = client.get(reverse("core:person_detail", kwargs={"pk": person.pk}))
+
+        assert b"ada@example.com" in response.content
+        assert b"Metadata quality" not in response.content
+
 
 @pytest.mark.django_db
 class TestPersonEditView:
@@ -78,7 +89,8 @@ class TestPersonEditView:
     def test_contributor_can_edit(self, client, contributor, person):
         client.force_login(contributor)
         response = client.get(reverse("core:person_edit", kwargs={"pk": person.pk}))
-        assert response.status_code == 200
+        assert response.status_code == 302
+        assert response["Location"] == reverse("core:person_detail", kwargs={"pk": person.pk})
 
     def test_edit_saves_changes(self, client, contributor, person):
         client.force_login(contributor)
@@ -95,6 +107,32 @@ class TestPersonEditView:
         assert response.status_code == 302
         person.refresh_from_db()
         assert person.email == "ada2@example.com"
+
+    def test_detail_page_saves_primary_fields_in_one_post(
+        self, client, contributor, person, org
+    ):
+        org.country = "CA"
+        org.save()
+        client.force_login(contributor)
+
+        response = client.post(
+            reverse("core:person_detail", kwargs={"pk": person.pk}),
+            {
+                "given_name": "Ada",
+                "family_name": "Lovelace",
+                "email": "ada@example.com",
+                "orcid": "",
+                "organization": str(org.pk),
+                "organization_role": "Professor",
+                "discipline": "",
+            },
+        )
+
+        assert response.status_code == 302
+        person.refresh_from_db()
+        assert person.position == "Professor"
+        assert person.primary_organization == org
+        assert person.institution_country == "CA"
 
     def test_admin_cannot_see_private_notes_in_viewer_form(self, client, viewer, person):
         client.force_login(viewer)

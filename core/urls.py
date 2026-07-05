@@ -22,14 +22,14 @@ urlpatterns = [
         name="organization_edit",
     ),
     path(
-        "people/<uuid:pk>/sync-orcid/",
-        views.ORCIDSyncView.as_view(),
-        name="person_sync_orcid",
+        "people/<uuid:pk>/infer-discipline/",
+        views.DisciplineInferenceView.as_view(),
+        name="person_infer_discipline",
     ),
     path(
-        "people/<uuid:pk>/import-publications/",
-        views.ImportORCIDPublicationsView.as_view(),
-        name="person_import_publications",
+        "discipline-candidates/<uuid:pk>/accept/",
+        views.DisciplineCandidateAcceptView.as_view(),
+        name="discipline_candidate_accept",
     ),
     path(
         "publications/<uuid:pk>/",

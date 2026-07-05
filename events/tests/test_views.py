@@ -7,7 +7,7 @@ import zipfile
 import pytest
 from django.urls import reverse
 
-from core.models import Person
+from core.models import Affiliation, Organization, Person
 from events.models import Event, Participation, ParticipationStatus, SavedSegment
 
 
@@ -18,9 +18,18 @@ def _make_event(**kwargs):
 
 
 def _make_person(**kwargs):
+    country = kwargs.pop("country", "")
     kwargs.setdefault("given_name", "Ada")
     kwargs.setdefault("family_name", "Lovelace")
-    return Person.objects.create(**kwargs)
+    person = Person.objects.create(**kwargs)
+    if country:
+        organization = Organization.objects.create(
+            name=f"Institution {person.pk}", country=country
+        )
+        Affiliation.objects.create(
+            person=person, organization=organization, is_primary=True
+        )
+    return person
 
 
 @pytest.mark.django_db
@@ -189,19 +198,20 @@ class TestSegmentCreateView:
         assert response.status_code == 200
 
     def test_post_saves_segment(self, client, organizer):
+        _make_person(country="DE")
         client.force_login(organizer)
         response = client.post(
             reverse("events:segment_create"),
             {
                 "name": "Europe + consent",
                 "description": "Test",
-                "continents": ["Europe"],
+                "countries": ["DE"],
                 "consent_contact": "on",
             },
         )
         assert response.status_code == 302
         seg = SavedSegment.objects.get(name="Europe + consent")
-        assert seg.filters.get("continents") == ["Europe"]
+        assert seg.filters.get("countries") == ["DE"]
         assert seg.filters.get("consent_contact") is True
         assert seg.created_by == organizer
 
@@ -215,15 +225,15 @@ class TestSegmentPreviewView:
         assert response.status_code == 200
 
     def test_shows_matched_people(self, client, contributor):
-        _make_person(given_name="Jane", family_name="Doe", continent="Europe")
-        seg = SavedSegment.objects.create(name="Europe", filters={"continents": ["Europe"]})
+        _make_person(given_name="Jane", family_name="Doe", country="DE")
+        seg = SavedSegment.objects.create(name="Europe", filters={"countries": ["DE"]})
         client.force_login(contributor)
         response = client.get(reverse("events:segment_preview", kwargs={"pk": seg.pk}))
         assert b"Jane Doe" in response.content
 
     def test_why_matched_shown(self, client, contributor):
-        _make_person(given_name="Jane", family_name="Doe", continent="Europe")
-        seg = SavedSegment.objects.create(name="Europe", filters={"continents": ["Europe"]})
+        _make_person(given_name="Jane", family_name="Doe", country="DE")
+        seg = SavedSegment.objects.create(name="Europe", filters={"countries": ["DE"]})
         client.force_login(contributor)
         response = client.get(reverse("events:segment_preview", kwargs={"pk": seg.pk}))
         assert b"Europe" in response.content
@@ -232,11 +242,11 @@ class TestSegmentPreviewView:
 @pytest.mark.django_db
 class TestSegmentPreviewPartialView:
     def test_post_returns_preview_html(self, client, contributor):
-        _make_person(given_name="A", family_name="B", continent="Europe")
+        _make_person(given_name="A", family_name="B", country="DE")
         client.force_login(contributor)
         response = client.post(
             reverse("events:segment_preview_partial"),
-            {"continents": ["Europe"]},
+            {"countries": ["DE"]},
         )
         assert response.status_code == 200
         assert b"A B" in response.content

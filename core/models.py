@@ -1,7 +1,10 @@
 import uuid
 
 from django.conf import settings
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.utils import timezone
+from django.utils.functional import cached_property
 
 
 class MetadataStatus(models.TextChoices):
@@ -42,6 +45,13 @@ class Vocabulary(models.TextChoices):
     WIKIDATA = "Wikidata", "Wikidata"
     GBIF = "GBIF", "GBIF"
     LOCAL = "local", "Local"
+
+
+class ExpertiseLevel(models.TextChoices):
+    GENERAL = "general", "General expertise"
+    DISCIPLINE = "discipline", "Discipline"
+    CORE_AREA = "core_area", "Core research area"
+    TOPIC = "topic", "Research topic"
 
 
 def _normalize_name_key(given: str, family: str) -> str:
@@ -131,13 +141,29 @@ class Person(models.Model):
     def full_name(self) -> str:
         return f"{self.given_name} {self.family_name}".strip()
 
+    @cached_property
+    def primary_affiliation(self) -> "Affiliation | None":
+        """Return the one affiliation used by the compact person profile."""
+        return (
+            self.affiliations.select_related("organization")
+            .order_by("-is_primary", "-updated_at")
+            .first()
+        )
+
     @property
     def primary_organization(self) -> "Organization | None":
-        aff = self.affiliations.filter(is_primary=True).select_related("organization").first()
-        if aff:
-            return aff.organization
-        aff = self.affiliations.select_related("organization").first()
-        return aff.organization if aff else None
+        affiliation = self.primary_affiliation
+        return affiliation.organization if affiliation else None
+
+    @property
+    def position(self) -> str:
+        affiliation = self.primary_affiliation
+        return affiliation.role if affiliation else ""
+
+    @property
+    def institution_country(self) -> str:
+        organization = self.primary_organization
+        return organization.country if organization else ""
 
 
 class Affiliation(models.Model):
@@ -162,7 +188,12 @@ class Affiliation(models.Model):
             models.UniqueConstraint(
                 fields=["person", "organization"],
                 name="unique_person_organization",
-            )
+            ),
+            models.UniqueConstraint(
+                fields=["person"],
+                condition=models.Q(is_primary=True),
+                name="unique_primary_affiliation_per_person",
+            ),
         ]
 
     def __str__(self) -> str:
@@ -176,6 +207,11 @@ class ExpertiseTerm(models.Model):
         max_length=20, choices=Vocabulary.choices, default=Vocabulary.LOCAL
     )
     external_id = models.CharField(max_length=100, blank=True)
+    classification_level = models.CharField(
+        max_length=20,
+        choices=ExpertiseLevel.choices,
+        default=ExpertiseLevel.GENERAL,
+    )
     description = models.TextField(blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -193,6 +229,26 @@ class PersonExpertise(models.Model):
     person = models.ForeignKey(Person, on_delete=models.CASCADE, related_name="expertise")
     term = models.ForeignKey(ExpertiseTerm, on_delete=models.PROTECT, related_name="person_links")
     source = models.CharField(max_length=100, blank=True)
+    confidence_score = models.FloatField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0.0), MaxValueValidator(1.0)],
+    )
+    inference_run = models.ForeignKey(
+        "DisciplineInferenceRun",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="accepted_expertise",
+    )
+    verified_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="verified_expertise",
+    )
+    verified_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
@@ -208,6 +264,157 @@ class PersonExpertise(models.Model):
 
     def __str__(self) -> str:
         return f"{self.person} — {self.term}"
+
+
+class InferenceRunStatus(models.TextChoices):
+    RUNNING = "running", "Running"
+    COMPLETED = "completed", "Completed"
+    INSUFFICIENT = "insufficient", "Insufficient evidence"
+    FAILED = "failed", "Failed"
+
+
+class CandidateKind(models.TextChoices):
+    DISCIPLINE = "discipline", "Discipline"
+    CORE_AREA = "core_area", "Core area"
+
+
+class CandidateReviewStatus(models.TextChoices):
+    UNREVIEWED = "unreviewed", "Unreviewed"
+    ACCEPTED = "accepted", "Accepted"
+    REJECTED = "rejected", "Rejected"
+
+
+class AssignmentMethod(models.TextChoices):
+    MANUAL = "manual", "Manual"
+    INFERENCE = "inference", "Accepted inference"
+
+
+class DisciplineInferenceRun(models.Model):
+    """Immutable evidence snapshot for one discipline inference attempt."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    person = models.ForeignKey(
+        Person,
+        on_delete=models.CASCADE,
+        related_name="discipline_inference_runs",
+    )
+    provider = models.CharField(max_length=50, default="openalex")
+    algorithm_version = models.CharField(max_length=50)
+    status = models.CharField(
+        max_length=20,
+        choices=InferenceRunStatus.choices,
+        default=InferenceRunStatus.RUNNING,
+        db_index=True,
+    )
+    works_requested = models.PositiveSmallIntegerField(default=10)
+    works_retrieved = models.PositiveSmallIntegerField(default=0)
+    works_used = models.PositiveSmallIntegerField(default=0)
+    evidence = models.JSONField(default=dict)
+    error_message = models.TextField(blank=True)
+    started_at = models.DateTimeField(auto_now_add=True)
+    completed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-started_at"]
+        verbose_name = "discipline inference run"
+        verbose_name_plural = "discipline inference runs"
+
+    def __str__(self) -> str:
+        return f"Discipline inference for {self.person} at {self.started_at}"
+
+
+class DisciplineCandidate(models.Model):
+    """A ranked, reviewable output from a discipline inference run."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    inference_run = models.ForeignKey(
+        DisciplineInferenceRun,
+        on_delete=models.CASCADE,
+        related_name="candidates",
+    )
+    kind = models.CharField(max_length=20, choices=CandidateKind.choices)
+    label = models.CharField(max_length=255)
+    external_id = models.CharField(max_length=100)
+    rank = models.PositiveSmallIntegerField()
+    score = models.FloatField(validators=[MinValueValidator(0.0), MaxValueValidator(1.0)])
+    works_supported = models.PositiveSmallIntegerField(default=0)
+    evidence = models.JSONField(default=dict)
+    review_status = models.CharField(
+        max_length=20,
+        choices=CandidateReviewStatus.choices,
+        default=CandidateReviewStatus.UNREVIEWED,
+    )
+    reviewed_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="reviewed_discipline_candidates",
+    )
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["kind", "rank"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["inference_run", "kind", "rank"],
+                name="unique_inference_candidate_rank",
+            ),
+            models.UniqueConstraint(
+                fields=["inference_run", "kind", "external_id"],
+                name="unique_inference_candidate_external_id",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.get_kind_display()} #{self.rank}: {self.label}"
+
+
+class PersonDiscipline(models.Model):
+    """The current human-approved discipline for a person."""
+
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    person = models.OneToOneField(
+        Person,
+        on_delete=models.CASCADE,
+        related_name="discipline_assignment",
+    )
+    term = models.ForeignKey(
+        ExpertiseTerm,
+        on_delete=models.PROTECT,
+        related_name="discipline_assignments",
+    )
+    assignment_method = models.CharField(max_length=20, choices=AssignmentMethod.choices)
+    source = models.CharField(max_length=100)
+    confidence_score = models.FloatField(
+        null=True,
+        blank=True,
+        validators=[MinValueValidator(0.0), MaxValueValidator(1.0)],
+    )
+    inference_run = models.ForeignKey(
+        DisciplineInferenceRun,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="accepted_discipline_assignments",
+    )
+    assigned_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="assigned_disciplines",
+    )
+    assigned_at = models.DateTimeField(default=timezone.now)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "person discipline"
+        verbose_name_plural = "person disciplines"
+
+    def __str__(self) -> str:
+        return f"{self.person}: {self.term}"
 
 
 def _normalize_doi(doi: str) -> str:

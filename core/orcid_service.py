@@ -59,6 +59,83 @@ def _extract_works(record: dict) -> list[dict]:
     return results
 
 
+def _date_value(value: Any) -> str:
+    if not isinstance(value, dict):
+        return ""
+    parts = []
+    for key in ("year", "month", "day"):
+        part = value.get(key)
+        if not isinstance(part, dict) or not part.get("value"):
+            break
+        parts.append(str(part["value"]).zfill(2) if key != "year" else str(part["value"]))
+    return "-".join(parts)
+
+
+def _int_value(value: Any) -> int:
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def _extract_employments(record: dict) -> list[dict[str, Any]]:
+    """Return normalized public ORCID employment summaries, newest/current first."""
+    try:
+        groups = record["activities-summary"]["employments"]["affiliation-group"]
+    except (KeyError, TypeError):
+        return []
+
+    employments = []
+    for group in groups or []:
+        summaries = []
+        for wrapper in group.get("summaries", []) or []:
+            if isinstance(wrapper, dict):
+                summaries.append(wrapper.get("employment-summary", wrapper))
+        summaries.extend(group.get("employment-summary", []) or [])
+        for summary in summaries:
+            if not isinstance(summary, dict):
+                continue
+            organization = summary.get("organization") or {}
+            name = str(organization.get("name") or "").strip()
+            if not name:
+                continue
+            address = organization.get("address") or {}
+            disambiguated = organization.get("disambiguated-organization") or {}
+            identifier = str(
+                disambiguated.get("disambiguated-organization-identifier") or ""
+            ).strip()
+            identifier_source = str(disambiguated.get("disambiguation-source") or "").strip()
+            ror_id = ""
+            if identifier_source.upper() == "ROR":
+                ror_id = identifier.rstrip("/").rsplit("/", 1)[-1]
+            employments.append(
+                {
+                    "put_code": summary.get("put-code"),
+                    "organization_name": name,
+                    "organization_country": str(address.get("country") or "").upper(),
+                    "organization_city": str(address.get("city") or ""),
+                    "organization_region": str(address.get("region") or ""),
+                    "organization_identifier": identifier,
+                    "organization_identifier_source": identifier_source,
+                    "ror_id": ror_id,
+                    "department_name": str(summary.get("department-name") or ""),
+                    "role_title": str(summary.get("role-title") or ""),
+                    "start_date": _date_value(summary.get("start-date")),
+                    "end_date": _date_value(summary.get("end-date")),
+                    "display_index": _int_value(summary.get("display-index")),
+                }
+            )
+    return sorted(
+        employments,
+        key=lambda item: (
+            bool(not item["end_date"]),
+            item["start_date"],
+            item["display_index"],
+        ),
+        reverse=True,
+    )
+
+
 # ---------------------------------------------------------------------------
 # Work sync
 # ---------------------------------------------------------------------------
@@ -111,7 +188,7 @@ def _names_differ(a: str, b: str) -> bool:
     return a.strip().lower() != b.strip().lower()
 
 
-def _generate_suggestions(person, profile: ORCIDProfile, _record: dict) -> list:
+def _generate_suggestions(person, profile: ORCIDProfile, record: dict) -> list:
     from metadata.models import MetadataSuggestion, SuggestionStatus
 
     created = []
@@ -137,6 +214,41 @@ def _generate_suggestions(person, profile: ORCIDProfile, _record: dict) -> list:
             detail=(f"ORCID public record shows '{remote}' but the stored value is '{current}'."),
         )
         created.append(sug)
+
+    current_employments = [item for item in _extract_employments(record) if not item["end_date"]]
+    if current_employments:
+        employment = current_employments[0]
+        current_org = person.primary_organization
+        current_name = current_org.name if current_org else ""
+        suggested_name = employment["organization_name"]
+        already_matches = " ".join(current_name.lower().split()) == " ".join(
+            suggested_name.lower().split()
+        )
+        has_open_suggestion = MetadataSuggestion.objects.filter(
+            person=person,
+            field_name="primary_organization",
+            status=SuggestionStatus.OPEN,
+        ).exists()
+        if not already_matches and not has_open_suggestion:
+            detail_parts = [f"ORCID lists a current employment at {suggested_name}."]
+            if employment["role_title"]:
+                detail_parts.append(f"Role: {employment['role_title']}.")
+            if employment["department_name"]:
+                detail_parts.append(f"Department: {employment['department_name']}.")
+            if employment["ror_id"]:
+                detail_parts.append(f"ROR: {employment['ror_id']}.")
+            created.append(
+                MetadataSuggestion.objects.create(
+                    person=person,
+                    field_name="primary_organization",
+                    current_value=current_name,
+                    suggested_value=suggested_name,
+                    suggested_data=employment,
+                    source="orcid_sync",
+                    confidence_score=0.85 if employment["ror_id"] else 0.7,
+                    detail=" ".join(detail_parts),
+                )
+            )
     return created
 
 
@@ -145,7 +257,7 @@ def _generate_suggestions(person, profile: ORCIDProfile, _record: dict) -> list:
 # ---------------------------------------------------------------------------
 
 
-def sync_person_orcid(person, *, fetcher=None) -> list:
+def sync_person_orcid(person, *, fetcher=None, create_suggestions: bool = True) -> list:
     """Fetch ORCID public record, cache it, and return any new MetadataSuggestions.
 
     Returns an empty list if person has no ORCID or if validation fails.
@@ -170,4 +282,4 @@ def sync_person_orcid(person, *, fetcher=None) -> list:
     )
 
     _sync_works(person, profile, record)
-    return _generate_suggestions(person, profile, record)
+    return _generate_suggestions(person, profile, record) if create_suggestions else []

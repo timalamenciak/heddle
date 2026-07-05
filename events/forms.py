@@ -1,6 +1,6 @@
 from django import forms
 
-from core.models import Continent, ExpertiseTerm, MetadataStatus, OrgType, Person
+from core.models import ExpertiseTerm, Organization, OrgType, Person
 
 from .models import Event, ParticipationRole, ParticipationStatus, SavedSegment
 
@@ -64,11 +64,6 @@ class SegmentForm(forms.ModelForm):
         widget=forms.CheckboxSelectMultiple,
         help_text="Leave empty to match any country.",
     )
-    continents = forms.MultipleChoiceField(
-        choices=Continent.choices,
-        required=False,
-        widget=forms.CheckboxSelectMultiple,
-    )
     org_types = forms.MultipleChoiceField(
         choices=OrgType.choices,
         required=False,
@@ -84,7 +79,7 @@ class SegmentForm(forms.ModelForm):
     free_text = forms.CharField(
         required=False,
         label="Free-text search",
-        help_text="Matches name, email, or notes.",
+        help_text="Matches name, email, institution, or position.",
     )
     consent_contact = forms.BooleanField(required=False, label="Must have contact consent")
     consent_public_profile = forms.BooleanField(
@@ -106,12 +101,6 @@ class SegmentForm(forms.ModelForm):
         label="Not yet invited to event",
         empty_label="— none —",
     )
-    metadata_status = forms.MultipleChoiceField(
-        choices=MetadataStatus.choices,
-        required=False,
-        widget=forms.CheckboxSelectMultiple,
-        label="Metadata status (any match)",
-    )
 
     class Meta:
         model = SavedSegment
@@ -123,7 +112,7 @@ class SegmentForm(forms.ModelForm):
 
         # Dynamic choices from DB
         country_vals = (
-            Person.objects.exclude(country="")
+            Organization.objects.exclude(country="")
             .values_list("country", flat=True)
             .distinct()
             .order_by("country")
@@ -142,10 +131,8 @@ class SegmentForm(forms.ModelForm):
     def _load_filters_into_initial(self, f: dict) -> None:
         for key in (
             "countries",
-            "continents",
             "org_types",
             "expertise_term_ids",
-            "metadata_status",
         ):  # noqa: E501
             if val := f.get(key):
                 self.initial[key] = val
@@ -168,10 +155,8 @@ class SegmentForm(forms.ModelForm):
         result: dict = {}
         for key in (
             "countries",
-            "continents",
             "org_types",
             "expertise_term_ids",
-            "metadata_status",
         ):  # noqa: E501
             if vals := list(d.get(key) or []):
                 result[key] = vals

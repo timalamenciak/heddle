@@ -133,7 +133,7 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
         out["orcid"] = normalize_orcid(out["orcid"]) or ""
     if "email" in out and out["email"]:
         out["email"] = normalize_email(out["email"])
-    for f in ("given_name", "family_name", "organization", "notes"):
+    for f in ("given_name", "family_name", "organization", "organization_role"):
         if f in out:
             out[f] = normalize_whitespace(out[f])
 
@@ -141,9 +141,6 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
         raw_country = out["country"]
         out["country"] = normalize_country(raw_country)
         out["_country_raw"] = raw_country  # carry through for warning generation
-
-    if out.get("country") and not out.get("continent"):
-        out["continent"] = country_to_continent(out["country"])
 
     return out
 
@@ -187,6 +184,18 @@ def _person_needs_update(person: Person, row: dict[str, Any]) -> bool:
         new_val = row.get(row_key)
         if new_val and new_val != getattr(person, model_attr, ""):
             return True
+    organization = (row.get("organization") or "").strip()
+    if organization:
+        affiliation = person.primary_affiliation
+        if not affiliation:
+            return True
+        if affiliation.organization.name_normalized != " ".join(organization.lower().split()):
+            return True
+        if "organization_role" in row and row.get("organization_role", "") != affiliation.role:
+            return True
+        country = row.get("country", "")
+        if country and country != affiliation.organization.country:
+            return True
     return False
 
 
@@ -195,10 +204,6 @@ _UPDATABLE_FIELDS: dict[str, str] = {
     "family_name": "family_name",
     "email": "email",
     "orcid": "orcid",
-    "country": "country",
-    "continent": "continent",
-    "website": "website",
-    "notes": "notes",
 }
 
 
@@ -293,10 +298,20 @@ def _get_or_create_org(row: dict[str, Any], source: str) -> "Organization | None
     if not org_name:
         return None
     org_norm = " ".join(org_name.lower().split())
-    org, _ = Organization.objects.get_or_create(
+    country = row.get("country", "")
+    org, created = Organization.objects.get_or_create(
         name_normalized=org_norm,
-        defaults={"name": org_name, "source": source or "import"},
+        defaults={
+            "name": org_name,
+            "country": country,
+            "continent": country_to_continent(country) if country else "",
+            "source": source or "import",
+        },
     )
+    if not created and country and not org.country:
+        org.country = country
+        org.continent = country_to_continent(country)
+        org.save(update_fields=["country", "continent", "updated_at"])
     return org
 
 
@@ -306,10 +321,6 @@ def _create_person(row: dict[str, Any], source: str) -> Person:
         family_name=row.get("family_name", ""),
         email=row.get("email") or None,
         orcid=row.get("orcid") or None,
-        country=row.get("country", ""),
-        continent=row.get("continent", ""),
-        website=row.get("website", ""),
-        notes=row.get("notes", ""),
         source=source or "import",
     )
 
@@ -325,12 +336,16 @@ def _update_person(person: Person, row: dict[str, Any]) -> None:
 def _upsert_affiliation(
     person: Person, org: Organization, row: dict[str, Any], source: str
 ) -> None:
-    Affiliation.objects.get_or_create(
+    Affiliation.objects.filter(person=person, is_primary=True).update(is_primary=False)
+    affiliation, _ = Affiliation.objects.get_or_create(
         person=person,
         organization=org,
         defaults={
-            "is_primary": False,
+            "is_primary": True,
             "role": row.get("organization_role", ""),
             "source": source or "import",
         },
     )
+    affiliation.is_primary = True
+    affiliation.role = row.get("organization_role", "")
+    affiliation.save(update_fields=["is_primary", "role", "updated_at"])
